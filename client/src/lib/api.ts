@@ -1,0 +1,45 @@
+import type { Group } from './types';
+
+export const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001';
+
+async function handle<T>(res: Response): Promise<T> {
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Bir hata oluştu');
+  }
+  return data as T;
+}
+
+export const api = {
+  createGroup: (name: string, memberNames: string[]) =>
+    fetch(`${API_URL}/api/groups`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, memberNames }),
+    }).then((r) => handle<Group>(r)),
+
+  getGroup: (groupId: string) =>
+    fetch(`${API_URL}/api/groups/${groupId}`).then((r) => handle<Group>(r)),
+
+  addMember: (groupId: string, name: string) =>
+    fetch(`${API_URL}/api/groups/${groupId}/members`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    }).then((r) => handle<Group>(r)),
+
+  addExpense: (
+    groupId: string,
+    payload: { payerId: string; amount: number; description: string; participantIds?: string[] }
+  ) =>
+    fetch(`${API_URL}/api/groups/${groupId}/expenses`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).then((r) => handle<Group>(r)),
+
+  deleteExpense: (groupId: string, expenseId: string) =>
+    fetch(`${API_URL}/api/groups/${groupId}/expenses/${expenseId}`, {
+      method: 'DELETE',
+    }).then((r) => handle<Group>(r)),
+};

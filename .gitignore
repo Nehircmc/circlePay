@@ -1,0 +1,15 @@
+node_modules/
+dist/
+*.log
+
+# SQLite veritabanı dosyaları
+server/data.sqlite
+server/data.sqlite-*
+
+# Editör / OS
+.DS_Store
+.vscode/
+
+# Ortam değişkenleri
+.env
+.env.local
