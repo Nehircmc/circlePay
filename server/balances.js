@@ -79,10 +79,57 @@ function simplifyDebts(netBalances) {
   return transactions;
 }
 
+// İkili (pairwise) borçlar: her harcamadan doğan borcu, sadece o iki kişi arasında
+// netleştirir (global sadeleştirme yapmaz). "Kim kimden, hangi harcamadan borçlu
+// kaldı" sorusuna, minimum işlem sayısına indirgemeden cevap verir.
+function computePairwiseDebts(groupId) {
+  const members = db.prepare('SELECT id, name FROM members WHERE group_id = ?').all(groupId);
+  const nameById = new Map(members.map((m) => [m.id, m.name]));
+
+  const rows = db.prepare(`
+    SELECT e.payer_id AS payerId, es.member_id AS memberId, es.amount AS amount
+    FROM expense_shares es
+    JOIN expenses e ON e.id = es.expense_id
+    WHERE e.group_id = ? AND es.member_id != e.payer_id
+  `).all(groupId);
+
+  // owed[debtor][creditor] = debtor'ın creditor'a toplam borcu (netleşmemiş)
+  const owed = new Map();
+  for (const { payerId, memberId, amount } of rows) {
+    if (!owed.has(memberId)) owed.set(memberId, new Map());
+    const m = owed.get(memberId);
+    m.set(payerId, round2((m.get(payerId) || 0) + amount));
+  }
+
+  const seen = new Set();
+  const debts = [];
+  for (const [debtorId, creditorMap] of owed) {
+    for (const creditorId of creditorMap.keys()) {
+      const pairKey = [debtorId, creditorId].sort().join('|');
+      if (seen.has(pairKey)) continue;
+      seen.add(pairKey);
+
+      const aOwesB = owed.get(debtorId)?.get(creditorId) || 0;
+      const bOwesA = owed.get(creditorId)?.get(debtorId) || 0;
+      const net = round2(aOwesB - bOwesA);
+
+      if (net > 0.005) {
+        debts.push({ fromId: debtorId, fromName: nameById.get(debtorId), toId: creditorId, toName: nameById.get(creditorId), amount: net });
+      } else if (net < -0.005) {
+        debts.push({ fromId: creditorId, fromName: nameById.get(creditorId), toId: debtorId, toName: nameById.get(debtorId), amount: round2(-net) });
+      }
+    }
+  }
+
+  debts.sort((a, b) => b.amount - a.amount);
+  return debts;
+}
+
 function getGroupSummary(groupId) {
   const netBalances = computeNetBalances(groupId);
   const transactions = simplifyDebts(netBalances);
-  return { balances: netBalances, transactions };
+  const detailedDebts = computePairwiseDebts(groupId);
+  return { balances: netBalances, transactions, detailedDebts };
 }
 
-module.exports = { computeNetBalances, simplifyDebts, getGroupSummary, round2 };
+module.exports = { computeNetBalances, simplifyDebts, computePairwiseDebts, getGroupSummary, round2 };

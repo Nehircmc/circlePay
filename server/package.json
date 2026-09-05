@@ -17,5 +17,8 @@
     "express": "^5.2.1",
     "nanoid": "^3.3.18",
     "socket.io": "^4.8.3"
+  },
+  "allowScripts": {
+    "better-sqlite3@13.0.3": true
   }
 }

@@ -66,6 +66,7 @@ export default function GroupPage() {
   const [addingExpense, setAddingExpense] = useState(false);
 
   const [copied, setCopied] = useState(false);
+  const [showDetailedDebts, setShowDetailedDebts] = useState(false);
 
   useEffect(() => {
     if (!groupId) return;
@@ -117,6 +118,10 @@ export default function GroupPage() {
   const paidMap = computePaidMap(group);
   const ring = buildRing(group, paidMap);
   const maxPaid = Math.max(0, ...group.members.map((m) => paidMap.get(m.id) || 0));
+  const topPaid = [...group.members]
+    .sort((a, b) => (paidMap.get(b.id) || 0) - (paidMap.get(a.id) || 0))
+    .slice(0, 3);
+  const myBalance = group.balances.find((b) => b.memberId === myMemberId)?.balance ?? 0;
 
   async function handlePickMember(id: string) {
     localStorage.setItem(myMemberKey(groupId!), id);
@@ -248,56 +253,103 @@ export default function GroupPage() {
         <Link to="/" className="back-link">
           ← Ana sayfa
         </Link>
-        <span className="expense-meta">
-          Sen: <strong>{me.name}</strong>
-        </span>
-      </div>
-
-      <h1>{group.name}</h1>
-
-      <div className="card">
-        <h2>Grubu paylaş</h2>
-        <div className="link-box">
-          <span style={{ flex: 1 }}>{shareLink}</span>
-          <button type="button" className="btn-icon" onClick={handleCopyLink}>
-            {copied ? '✓ Kopyalandı' : 'Kopyala'}
-          </button>
-        </div>
       </div>
 
       {error && <div className="error">{error}</div>}
 
-      <div className="card ring-card">
-        <h2>Harcama dağılımı</h2>
-        {ring.total > 0 ? (
-          <>
-            <div className="ring">
-              <div className="ring-fill" style={{ background: ring.gradient }} />
-              <div className="ring-center">
-                <strong>{formatTL(ring.total)}</strong>
-                <span>toplam harcama</span>
-              </div>
-            </div>
-            <div className="ring-legend">
-              {ring.segments.map((s) => (
-                <span className="ring-legend-item" key={s.name}>
-                  <span className="ring-dot" style={{ background: s.color }} />
-                  {s.name} · %{Math.round(s.percent)}
-                </span>
-              ))}
-            </div>
-          </>
-        ) : (
-          <p className="empty">Henüz harcama eklenmedi.</p>
-        )}
+      <div className="bento">
+        <div className="cell cell-hero">
+          <span className="cell-eyebrow">Grup</span>
+          <h1 className="cell-headline">{group.name}</h1>
+          <p className="cell-sub">
+            Sen: <strong>{me.name}</strong> · {group.members.length} kişi
+          </p>
+        </div>
+
+        <div className="cell cell-stat">
+          <span className="cell-label">Toplam harcama</span>
+          <strong className="cell-number">{formatTL(ring.total)}</strong>
+        </div>
+
+        <div className="cell cell-gradient">
+          <div className="cell-gradient-fill" style={{ background: ring.gradient || 'var(--accent)' }} />
+          <div className="cell-gradient-body">
+            <span className="cell-label">Dağılım</span>
+            {ring.total > 0 ? (
+              <span className="cell-gradient-total">
+                {ring.segments.length} kişi arasında
+              </span>
+            ) : (
+              <span className="cell-gradient-total">Henüz yok</span>
+            )}
+          </div>
+        </div>
+
+        <div className="cell cell-battery">
+          <span className="cell-label">Kim ne kadar ödedi</span>
+          {topPaid.length > 0 ? (
+            topPaid.map((m) => {
+              const paid = paidMap.get(m.id) || 0;
+              const pct = maxPaid > 0 ? (paid / maxPaid) * 100 : 0;
+              return (
+                <div className="battery-row" key={m.id}>
+                  <span className="battery-name">
+                    {m.name} · {formatTL(paid)}
+                  </span>
+                  <div className="battery-track">
+                    <div className="battery-fill" style={{ width: `${pct}%` }} />
+                  </div>
+                </div>
+              );
+            })
+          ) : (
+            <p className="empty">Henüz yok</p>
+          )}
+        </div>
+
+        <div className="cell cell-privacy">
+          <span className="cell-label">Grubu paylaş</span>
+          <span className="cell-link">{shareLink}</span>
+          <button type="button" className="cell-action" onClick={handleCopyLink}>
+            {copied ? '✓ Kopyalandı' : 'Linki kopyala'}
+          </button>
+        </div>
+
+        <div className="cell cell-price">
+          <span className="cell-label">Bakiyen</span>
+          <strong
+            className="cell-number-sm"
+            style={{ color: myBalance >= 0 ? 'var(--positive)' : 'var(--danger)' }}
+          >
+            {myBalance > 0 ? '+' : ''}
+            {formatTL(myBalance)}
+          </strong>
+          <span className="cell-sub">{myBalance >= 0 ? 'alacaklısın' : 'borçlusun'}</span>
+        </div>
       </div>
 
       <div className="card">
-        <h2>Kim kime ne kadar borçlu</h2>
-        {group.transactions.length === 0 ? (
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <h2 style={{ margin: 0 }}>Kim kime ne kadar borçlu</h2>
+          <button
+            type="button"
+            className="btn-icon"
+            onClick={() => setShowDetailedDebts((v) => !v)}
+          >
+            {showDetailedDebts ? 'Sadeleştirilmiş' : 'Detaylı döküm'}
+          </button>
+        </div>
+
+        {showDetailedDebts && (
+          <p className="cell-sub" style={{ marginTop: 4 }}>
+            Her ikili arasındaki net borç, harcamalar bazında (işlem sayısı en aza indirilmez).
+          </p>
+        )}
+
+        {(showDetailedDebts ? group.detailedDebts : group.transactions).length === 0 ? (
           <p className="empty">Henüz borç yok, harika! 🎉</p>
         ) : (
-          group.transactions.map((tx, i) => (
+          (showDetailedDebts ? group.detailedDebts : group.transactions).map((tx, i) => (
             <div className="tx-row" key={i}>
               <span className="tx-text">
                 <strong>{tx.fromName}</strong>, <strong>{tx.toName}</strong>'e borçlu

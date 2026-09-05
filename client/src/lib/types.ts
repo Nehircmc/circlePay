@@ -41,4 +41,5 @@ export interface Group {
   expenses: Expense[];
   balances: Balance[];
   transactions: Transaction[];
+  detailedDebts: Transaction[];
 }
