@@ -37,6 +37,26 @@ function getFullGroup(groupId) {
   return { ...group, members, expenses, ...summary };
 }
 
+const insertExpenseStmt = db.prepare('INSERT INTO expenses (id, group_id, payer_id, amount, description) VALUES (?, ?, ?, ?, ?)');
+const insertShareStmt = db.prepare('INSERT INTO expense_shares (id, expense_id, member_id, amount) VALUES (?, ?, ?, ?)');
+
+// Eşit bölüşüm, kuruş farkını son katılımcıya ekle
+const insertExpenseWithShares = db.transaction(({ expenseId, groupId, payerId, amount, description, participants }) => {
+  insertExpenseStmt.run(expenseId, groupId, payerId, amount, (description || '').trim());
+
+  const base = Math.floor((amount / participants.length) * 100) / 100;
+  let distributed = 0;
+  participants.forEach((memberId, idx) => {
+    let share = base;
+    if (idx === participants.length - 1) {
+      share = Math.round((amount - distributed) * 100) / 100;
+    } else {
+      distributed = Math.round((distributed + base) * 100) / 100;
+    }
+    insertShareStmt.run(nanoid(10), expenseId, memberId, share);
+  });
+});
+
 function emitGroupUpdate(groupId) {
   const full = getFullGroup(groupId);
   if (full) io.to(groupId).emit('group:update', full);
@@ -108,24 +128,9 @@ app.post('/api/groups/:id/expenses', (req, res) => {
   participants = participants.filter((p) => validMembers.has(p));
   if (participants.length === 0) return res.status(400).json({ error: 'Katılımcı bulunamadı' });
 
+  // Harcama ve payları tek transaction içinde yaz: yarıda kalırsa hiçbiri kaydedilmez
   const expenseId = nanoid(10);
-  db.prepare('INSERT INTO expenses (id, group_id, payer_id, amount, description) VALUES (?, ?, ?, ?, ?)')
-    .run(expenseId, group.id, payerId, numAmount, (description || '').trim());
-
-  // Eşit bölüşüm, kuruş farkını son katılımcıya ekle
-  const base = Math.floor((numAmount / participants.length) * 100) / 100;
-  const insertShare = db.prepare('INSERT INTO expense_shares (id, expense_id, member_id, amount) VALUES (?, ?, ?, ?)');
-
-  let distributed = 0;
-  participants.forEach((memberId, idx) => {
-    let share = base;
-    if (idx === participants.length - 1) {
-      share = Math.round((numAmount - distributed) * 100) / 100;
-    } else {
-      distributed = Math.round((distributed + base) * 100) / 100;
-    }
-    insertShare.run(nanoid(10), expenseId, memberId, share);
-  });
+  insertExpenseWithShares({ expenseId, groupId: group.id, payerId, amount: numAmount, description, participants });
 
   emitGroupUpdate(group.id);
   res.json(getFullGroup(group.id));

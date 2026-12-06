@@ -1,7 +1,8 @@
 const Database = require('better-sqlite3');
 const path = require('path');
 
-const db = new Database(path.join(__dirname, 'data.sqlite'));
+// DB_PATH=':memory:' testlerde kullanılır
+const db = new Database(process.env.DB_PATH || path.join(__dirname, 'data.sqlite'));
 
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
