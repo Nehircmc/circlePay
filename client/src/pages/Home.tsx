@@ -73,6 +73,7 @@ export default function Home() {
             <input
               type="text"
               placeholder="Örn: Kapadokya Gezisi"
+              maxLength={60}
               value={groupName}
               onChange={(e) => setGroupName(e.target.value)}
             />
@@ -85,6 +86,7 @@ export default function Home() {
                 <input
                   type="text"
                   placeholder={`Kişi ${i + 1}`}
+                  maxLength={40}
                   value={name}
                   onChange={(e) => updateMemberName(i, e.target.value)}
                 />

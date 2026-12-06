@@ -65,10 +65,13 @@ function parseExpenseBody(validMembers, body) {
   const amountCents = toCents(amount);
   if (!amountCents) return { error: 'Geçersiz tutar' };
 
-  const desc = typeof description === 'string' ? description.trim() : '';
+  if (description !== undefined && typeof description !== 'string') return { error: 'Geçersiz açıklama' };
+  const desc = (description || '').trim().replace(/\s+/g, ' ');
+  if (desc.length > MAX_DESCRIPTION) return { error: `Açıklama en fazla ${MAX_DESCRIPTION} karakter olabilir` };
 
   if (shares !== undefined) {
     if (!Array.isArray(shares) || shares.length === 0) return { error: 'En az bir kişinin payı girilmeli' };
+    if (shares.length > validMembers.length) return { error: 'Paylarda geçersiz kişi var' };
     const seen = new Set();
     const out = [];
     for (const s of shares) {
@@ -108,13 +111,30 @@ const updateExpenseWithShares = db.transaction(({ expenseId, payerId, amountCent
 });
 
 const MAX_NAME = 40;
+const MAX_GROUP_NAME = 60;
+const MAX_DESCRIPTION = 100;
+const MAX_MEMBERS = 50;
+const ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
+
+// İzin verilen kaynaklar: CORS_ORIGIN (virgülle ayrılmış liste). Tanımlı değilse sadece
+// yerel geliştirme adresleri (localhost / 127.0.0.1, her port) kabul edilir.
+function makeOriginCheck() {
+  const list = (process.env.CORS_ORIGIN || '').split(',').map((o) => o.trim()).filter(Boolean);
+  const localDev = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
+  return (origin, cb) => {
+    // Origin başlığı olmayan istekler (curl, sunucudan sunucuya) tarayıcı kaynaklı değildir
+    if (!origin) return cb(null, true);
+    const ok = list.length > 0 ? list.includes(origin) : localDev.test(origin);
+    cb(null, ok);
+  };
+}
 const nameKey = (n) => n.trim().toLocaleLowerCase('tr-TR');
 
 // İsmi kırpar ve doğrular. { name } veya { error } döner.
-function cleanName(raw, label = 'İsim') {
+function cleanName(raw, label = 'İsim', max = MAX_NAME) {
   if (typeof raw !== 'string' || !raw.trim()) return { error: `${label} gerekli` };
   const name = raw.trim().replace(/\s+/g, ' ');
-  if (name.length > MAX_NAME) return { error: `${label} en fazla ${MAX_NAME} karakter olabilir` };
+  if (name.length > max) return { error: `${label} en fazla ${max} karakter olabilir` };
   return { name };
 }
 
@@ -136,10 +156,22 @@ function memberHasRecords(memberId) {
 function createApp() {
   const app = express();
   const server = http.createServer(app);
-  const io = new Server(server, { cors: { origin: '*' } });
+  const originCheck = makeOriginCheck();
+  const io = new Server(server, { cors: { origin: originCheck } });
 
-  app.use(cors());
-  app.use(express.json());
+  app.disable('x-powered-by');
+  app.use(cors({ origin: originCheck }));
+  app.use(express.json({ limit: '20kb' }));
+  // Gövdesiz veya JSON olmayan isteklerde req.body undefined olur; handler'lar hep nesne görsün
+  app.use((req, _res, next) => {
+    if (req.body === null || typeof req.body !== 'object' || Array.isArray(req.body)) req.body = {};
+    next();
+  });
+  // Biçimsiz id'ler veritabanına hiç gitmesin
+  app.param(['id', 'memberId', 'expenseId', 'settlementId'], (req, res, next, value) => {
+    if (!ID_RE.test(value)) return res.status(404).json({ error: 'Bulunamadı' });
+    next();
+  });
 
   function emitGroupUpdate(groupId) {
     const full = getFullGroup(groupId);
@@ -153,7 +185,7 @@ function createApp() {
   // --- Grup oluştur ---
   app.post('/api/groups', (req, res) => {
     const { name, memberNames } = req.body;
-    const groupName = cleanName(name, 'Grup adı');
+    const groupName = cleanName(name, 'Grup adı', MAX_GROUP_NAME);
     if (groupName.error) return res.status(400).json({ error: groupName.error });
 
     const names = [];
@@ -168,6 +200,7 @@ function createApp() {
         names.push(c.name);
       }
     }
+    if (names.length > MAX_MEMBERS) return res.status(400).json({ error: `Bir grupta en fazla ${MAX_MEMBERS} kişi olabilir` });
 
     const id = nanoid(8);
     db.transaction(() => {
@@ -194,6 +227,9 @@ function createApp() {
     const c = cleanName(req.body.name);
     if (c.error) return res.status(400).json({ error: c.error });
     if (isNameTaken(group.id, c.name)) return res.status(409).json({ error: `Grupta "${c.name}" isimli biri zaten var` });
+    if (memberIdsOf(group.id).length >= MAX_MEMBERS) {
+      return res.status(400).json({ error: `Bir grupta en fazla ${MAX_MEMBERS} kişi olabilir` });
+    }
 
     db.prepare('INSERT INTO members (id, group_id, name) VALUES (?, ?, ?)').run(nanoid(8), group.id, c.name);
 
@@ -310,8 +346,21 @@ function createApp() {
     res.json(getFullGroup(groupId));
   });
 
+  // Bilinmeyen API yolları
+  app.use('/api', (_req, res) => res.status(404).json({ error: 'Bulunamadı' }));
+
+  // Hata yakalayıcı: istemci her zaman JSON alır, iç ayrıntılar (stack trace) sızmaz
+  // eslint-disable-next-line no-unused-vars
+  app.use((err, _req, res, _next) => {
+    if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Geçersiz JSON' });
+    if (err.type === 'entity.too.large') return res.status(413).json({ error: 'İstek çok büyük' });
+    console.error(err);
+    res.status(500).json({ error: 'Sunucu hatası' });
+  });
+
   io.on('connection', (socket) => {
     socket.on('group:join', (groupId) => {
+      if (typeof groupId !== 'string' || !ID_RE.test(groupId)) return;
       socket.join(groupId);
     });
   });

@@ -236,3 +236,54 @@ test('üye silme: kaydı olan silinemez, olmayan silinir', async () => {
   const other = await newGroup();
   assert.equal((await call('DELETE', `/groups/${other.g.id}/members/${ids.A}`)).status, 404);
 });
+
+test('hata yönetimi: her zaman JSON döner, stack trace sızmaz', async () => {
+  const raw = async (method, path, init = {}) => {
+    const res = await fetch(base + path, { method, ...init });
+    const text = await res.text();
+    return { status: res.status, type: res.headers.get('content-type') || '', text };
+  };
+  const cases = [
+    [await raw('POST', '/groups', { headers: { 'Content-Type': 'application/json' }, body: '{bozuk' }), 400],
+    [await raw('POST', '/groups'), 400], // gövdesiz
+    [await raw('POST', '/groups', { headers: { 'Content-Type': 'application/json' }, body: '[1,2]' }), 400], // dizi gövde
+    [await raw('GET', '/yok'), 404],
+    [await raw('GET', '/groups/' + 'x'.repeat(200)), 404],
+    [await raw('GET', '/groups/a%27%20OR%201=1'), 404],
+    [await raw('POST', '/groups', { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'x'.repeat(30000) }) }), 413],
+  ];
+  for (const [r, status] of cases) {
+    assert.equal(r.status, status, r.text);
+    assert.match(r.type, /application\/json/);
+    assert.doesNotMatch(r.text, /at .*\.js:\d+/); // stack trace yok
+    assert.ok(JSON.parse(r.text).error);
+  }
+});
+
+test('girdi limitleri', async () => {
+  assert.equal((await call('POST', '/groups', { name: 'x'.repeat(61) })).status, 400);
+  assert.equal((await call('POST', '/groups', { name: 'x'.repeat(60) })).status, 200);
+  const many = Array.from({ length: 51 }, (_, i) => `Kişi ${i}`);
+  assert.equal((await call('POST', '/groups', { name: 'T', memberNames: many })).status, 400);
+
+  const { g, ids } = await newGroup();
+  assert.equal((await call('POST', `/groups/${g.id}/expenses`, { payerId: ids.Ali, amount: 5, description: 'x'.repeat(101) })).status, 400);
+  assert.equal((await call('POST', `/groups/${g.id}/expenses`, { payerId: ids.Ali, amount: 5, description: { a: 1 } })).status, 400);
+  const ok = await call('POST', `/groups/${g.id}/expenses`, { payerId: ids.Ali, amount: 5, description: '  Çok   boşluklu  ' });
+  assert.equal(ok.data.expenses[0].description, 'Çok boşluklu');
+});
+
+test('grup başına üye sınırı', async () => {
+  const names = Array.from({ length: 50 }, (_, i) => `K${i}`);
+  const { data } = await call('POST', '/groups', { name: 'Büyük', memberNames: names });
+  assert.equal(data.members.length, 50);
+  assert.equal((await call('POST', `/groups/${data.id}/members`, { name: 'Fazla' })).status, 400);
+});
+
+test('CORS: sadece izin verilen kaynaklar', async () => {
+  const origin = async (o) => (await fetch(base + '/yok', { headers: { Origin: o } })).headers.get('access-control-allow-origin');
+  assert.equal(await origin('http://localhost:5173'), 'http://localhost:5173');
+  assert.equal(await origin('http://127.0.0.1:4000'), 'http://127.0.0.1:4000');
+  assert.equal(await origin('https://evil.example'), null);
+  assert.equal(await origin('http://localhost.evil.example'), null);
+});

@@ -6,9 +6,12 @@ Arkadaş grubundaki ortak harcamaları (taksi, yemek, kira vb.) kaydedin; uygula
 
 - Grup oluşturma ve paylaşılabilir link ile davet etme
 - Herkesin kendi cihazından harcama ekleyebilmesi
-- Harcamanın kimler arasında bölüşüleceğini seçme
-- Borç sadeleştirme algoritması (minimum sayıda "kim kime ne kadar" işlemi)
+- Harcamayı eşit ya da kişi başı tutarla bölüşme; harcama düzenleme ve silme
+- Borç sadeleştirme algoritması (minimum sayıda "kim kime ne kadar" işlemi) ve ikili detaylı döküm
+- Borç kapatma: yapılan ödemeleri kaydetme ve geri alma
+- Üye ekleme, yeniden adlandırma ve (kaydı yoksa) silme
 - Socket.io ile tüm katılımcılar arasında anlık senkronizasyon
+- Tutarlar kuruş cinsinden tam sayı olarak saklanır (yuvarlama hatası yok)
 
 ## Teknolojiler
 
@@ -28,6 +31,21 @@ cd client
 npm install
 npm run dev       # http://localhost:5173
 ```
+
+Testler:
+
+```bash
+cd server && npm test   # borç hesaplama, para, veritabanı göçü ve API testleri
+cd client && npm test   # istemci tarafı para yardımcıları
+```
+
+### Ortam değişkenleri (backend)
+
+| Değişken | Varsayılan | Açıklama |
+|---|---|---|
+| `PORT` | `3001` | Sunucu portu |
+| `CORS_ORIGIN` | (boş) | İzin verilen frontend adresleri, virgülle ayrılmış (ör. `https://hesap.example.com`). Boşsa sadece `localhost` / `127.0.0.1` kabul edilir. **Canlıda mutlaka ayarlayın.** |
+| `DB_PATH` | `server/data.sqlite` | SQLite dosyası. Şema değişiklikleri açılışta otomatik uygulanır. |
 
 Frontend varsayılan olarak `http://localhost:3001` adresindeki backend'e bağlanır. Farklı bir adres kullanmak için `client/.env` içine `VITE_API_URL=https://...` ekleyin.
 

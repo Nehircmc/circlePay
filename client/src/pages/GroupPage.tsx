@@ -549,6 +549,7 @@ export default function GroupPage() {
               <input
                 type="text"
                 placeholder="Örn: Taksi"
+                maxLength={100}
                 value={expDesc}
                 onChange={(e) => setExpDesc(e.target.value)}
               />
