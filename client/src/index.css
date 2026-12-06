@@ -527,6 +527,28 @@ button {
   cursor: default;
 }
 
+.share-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.share-name {
+  flex: 1;
+  font-size: 14px;
+}
+
+.share-row input {
+  flex: 0 0 120px;
+}
+
+.share-summary {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 4px 0 0;
+}
+
 .expense-item {
   display: flex;
   align-items: center;

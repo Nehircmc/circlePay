@@ -108,3 +108,37 @@ test('ödeme kaydetme ve geri alma', async () => {
   assert.equal((await call('POST', `/groups/${g.id}/settlements`, { fromId: ids.A, toId: 'yok', amount: 5 })).status, 400);
   assert.equal((await call('POST', `/groups/${g.id}/settlements`, { fromId: ids.B, toId: ids.A, amount: 0 })).status, 400);
 });
+
+test('özel bölüşüm: paylar tek tek verilir', async () => {
+  const { g, ids } = await newGroup();
+  const { status, data } = await call('POST', `/groups/${g.id}/expenses`, {
+    payerId: ids.Ali, amount: 100, description: 'Market',
+    shares: [{ memberId: ids.Ali, amount: 20 }, { memberId: ids.Ayşe, amount: '50,5' }, { memberId: ids.Can, amount: 29.5 }],
+  });
+  assert.equal(status, 200);
+  assert.deepEqual(data.expenses[0].shares.map((s) => s.amount), [20, 50.5, 29.5]);
+  assert.deepEqual(fmt(data.transactions), ['Ayşe->Ali 50.5', 'Can->Ali 29.5']);
+});
+
+test('özel bölüşüm: geçersiz paylar reddedilir, hiçbir şey kaydedilmez', async () => {
+  const { g, ids } = await newGroup();
+  const cases = [
+    [{ memberId: ids.Ali, amount: 50 }, { memberId: ids.Ayşe, amount: 40 }], // toplam tutmuyor
+    [{ memberId: ids.Ali, amount: 50 }, { memberId: ids.Ali, amount: 50 }], // tekrar eden kişi
+    [{ memberId: 'yabanci', amount: 100 }],
+    [{ memberId: ids.Ali, amount: 0 }, { memberId: ids.Ayşe, amount: 100 }],
+    [{ memberId: ids.Ali, amount: 99.999 }, { memberId: ids.Ayşe, amount: 0.001 }],
+    [],
+    'bozuk',
+  ];
+  for (const shares of cases) {
+    const { status, data } = await call('POST', `/groups/${g.id}/expenses`, { payerId: ids.Ali, amount: 100, shares });
+    assert.equal(status, 400, JSON.stringify(shares));
+    assert.ok(data.error);
+  }
+  const { data } = await call('POST', `/groups/${g.id}/expenses`, {
+    payerId: ids.Ali, amount: 100, shares: [{ memberId: ids.Ali, amount: 50 }, { memberId: ids.Ayşe, amount: 40 }],
+  });
+  assert.match(data.error, /90,00 TL.*100,00 TL/);
+  assert.equal((await call('GET', `/groups/${g.id}`)).data.expenses.length, 0);
+});

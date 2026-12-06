@@ -51,6 +51,54 @@ const insertExpenseWithShares = db.transaction(({ groupId, payerId, amountCents,
   return expenseId;
 });
 
+const formatTL = (cents) => (cents / 100).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' TL';
+
+// Harcama isteğini doğrular. İki bölüşüm şekli var:
+//  - participantIds: tutar bu kişiler arasında eşit bölünür (boşsa herkes)
+//  - shares: [{ memberId, amount }] ile her kişinin payı tek tek verilir; toplam harcamaya eşit olmalı
+// Başarılıysa { payerId, amountCents, description, shares: [{ memberId, amountCents }] }, değilse { error }.
+function parseExpenseBody(validMembers, body) {
+  const { payerId, amount, description, participantIds, shares } = body || {};
+
+  if (!validMembers.includes(payerId)) return { error: 'Geçersiz ödeyen kişi' };
+
+  const amountCents = toCents(amount);
+  if (!amountCents) return { error: 'Geçersiz tutar' };
+
+  const desc = typeof description === 'string' ? description.trim() : '';
+
+  if (shares !== undefined) {
+    if (!Array.isArray(shares) || shares.length === 0) return { error: 'En az bir kişinin payı girilmeli' };
+    const seen = new Set();
+    const out = [];
+    for (const s of shares) {
+      if (!s || !validMembers.includes(s.memberId)) return { error: 'Paylarda geçersiz kişi var' };
+      if (seen.has(s.memberId)) return { error: 'Bir kişi paylarda birden fazla kez geçiyor' };
+      seen.add(s.memberId);
+      const c = toCents(s.amount);
+      if (!c) return { error: 'Paylarda geçersiz tutar var' };
+      out.push({ memberId: s.memberId, amountCents: c });
+    }
+    const sum = out.reduce((a, s) => a + s.amountCents, 0);
+    if (sum !== amountCents) {
+      return { error: `Payların toplamı (${formatTL(sum)}) harcama tutarına (${formatTL(amountCents)}) eşit olmalı` };
+    }
+    return { payerId, amountCents, description: desc, shares: out };
+  }
+
+  let participants = Array.isArray(participantIds) && participantIds.length > 0 ? participantIds : validMembers;
+  participants = [...new Set(participants)].filter((p) => validMembers.includes(p));
+  if (participants.length === 0) return { error: 'Katılımcı bulunamadı' };
+
+  const split = splitEvenly(amountCents, participants.length);
+  return {
+    payerId,
+    amountCents,
+    description: desc,
+    shares: participants.map((memberId, i) => ({ memberId, amountCents: split[i] })),
+  };
+}
+
 function createApp() {
   const app = express();
   const server = http.createServer(app);
@@ -115,26 +163,10 @@ function createApp() {
     const group = db.prepare('SELECT id FROM groups WHERE id = ?').get(req.params.id);
     if (!group) return res.status(404).json({ error: 'Grup bulunamadı' });
 
-    const { payerId, amount, description, participantIds } = req.body;
-    const validMembers = memberIdsOf(group.id);
+    const parsed = parseExpenseBody(memberIdsOf(group.id), req.body);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
 
-    if (!validMembers.includes(payerId)) return res.status(400).json({ error: 'Geçersiz ödeyen kişi' });
-
-    const amountCents = toCents(amount);
-    if (!amountCents) return res.status(400).json({ error: 'Geçersiz tutar' });
-
-    let participants = Array.isArray(participantIds) && participantIds.length > 0 ? participantIds : validMembers;
-    participants = [...new Set(participants)].filter((p) => validMembers.includes(p));
-    if (participants.length === 0) return res.status(400).json({ error: 'Katılımcı bulunamadı' });
-
-    const shares = splitEvenly(amountCents, participants.length).map((c, i) => ({ memberId: participants[i], amountCents: c }));
-    insertExpenseWithShares({
-      groupId: group.id,
-      payerId,
-      amountCents,
-      description: typeof description === 'string' ? description.trim() : '',
-      shares,
-    });
+    insertExpenseWithShares({ groupId: group.id, ...parsed });
 
     emitGroupUpdate(group.id);
     res.json(getFullGroup(group.id));

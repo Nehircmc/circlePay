@@ -1,5 +1,14 @@
 import type { Group } from './types';
 
+// participantIds: eşit bölüşüm; shares: kişi başı tutar (toplam = amount)
+export interface ExpensePayload {
+  payerId: string;
+  amount: number;
+  description: string;
+  participantIds?: string[];
+  shares?: { memberId: string; amount: number }[];
+}
+
 export const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001';
 
 async function handle<T>(res: Response): Promise<T> {
@@ -30,7 +39,7 @@ export const api = {
 
   addExpense: (
     groupId: string,
-    payload: { payerId: string; amount: number; description: string; participantIds?: string[] }
+    payload: ExpensePayload
   ) =>
     fetch(`${API_URL}/api/groups/${groupId}/expenses`, {
       method: 'POST',

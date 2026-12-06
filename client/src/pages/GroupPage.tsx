@@ -2,11 +2,10 @@ import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../lib/api';
 import { socket } from '../lib/socket';
+import { formatTL, isEvenSplit, parseCents } from '../lib/money';
 import type { Group, Transaction } from '../lib/types';
 
-function formatTL(n: number) {
-  return n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' TL';
-}
+type SplitMode = 'equal' | 'custom';
 
 function myMemberKey(groupId: string) {
   return `hp:myMember:${groupId}`;
@@ -63,6 +62,8 @@ export default function GroupPage() {
   const [expDesc, setExpDesc] = useState('');
   const [expPayerId, setExpPayerId] = useState('');
   const [expParticipants, setExpParticipants] = useState<string[]>([]);
+  const [splitMode, setSplitMode] = useState<SplitMode>('equal');
+  const [customShares, setCustomShares] = useState<Record<string, string>>({});
   const [addingExpense, setAddingExpense] = useState(false);
 
   const [copied, setCopied] = useState(false);
@@ -150,31 +151,61 @@ export default function GroupPage() {
     e.preventDefault();
     setError('');
 
-    const amount = Number(expAmount.replace(',', '.'));
-    if (!amount || amount <= 0) {
-      setError('Geçerli bir tutar girin');
+    const amountCents = parseCents(expAmount);
+    if (!amountCents) {
+      setError('Geçerli bir tutar girin (en fazla 2 ondalık)');
       return;
     }
     if (!expPayerId) {
       setError('Ödeyen kişiyi seçin');
       return;
     }
-    if (expParticipants.length === 0) {
-      setError('En az bir katılımcı seçin');
-      return;
+
+    const payload: Parameters<typeof api.addExpense>[1] = {
+      payerId: expPayerId,
+      amount: amountCents / 100,
+      description: expDesc.trim() || 'Harcama',
+    };
+
+    if (splitMode === 'equal') {
+      // Üye sırasını koru (kuruş farkı hep aynı kişilere düşsün)
+      const participants = group!.members.map((m) => m.id).filter((id) => expParticipants.includes(id));
+      if (participants.length === 0) {
+        setError('En az bir katılımcı seçin');
+        return;
+      }
+      payload.participantIds = participants;
+    } else {
+      const shares: { memberId: string; amount: number }[] = [];
+      for (const m of group!.members) {
+        const raw = (customShares[m.id] || '').trim();
+        if (!raw) continue;
+        const c = parseCents(raw);
+        if (!c) {
+          setError(`${m.name} için geçerli bir tutar girin`);
+          return;
+        }
+        shares.push({ memberId: m.id, amount: c / 100 });
+      }
+      if (shares.length === 0) {
+        setError('En az bir kişinin payını girin');
+        return;
+      }
+      const sum = shares.reduce((a, s) => a + Math.round(s.amount * 100), 0);
+      if (sum !== amountCents) {
+        setError(`Payların toplamı (${formatTL(sum / 100)}) tutara (${formatTL(amountCents / 100)}) eşit olmalı`);
+        return;
+      }
+      payload.shares = shares;
     }
 
     setAddingExpense(true);
     try {
-      const updated = await api.addExpense(groupId!, {
-        payerId: expPayerId,
-        amount,
-        description: expDesc.trim() || 'Harcama',
-        participantIds: expParticipants,
-      });
+      const updated = await api.addExpense(groupId!, payload);
       setGroup(updated);
       setExpAmount('');
       setExpDesc('');
+      setCustomShares({});
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Bir hata oluştu');
     } finally {
@@ -462,20 +493,69 @@ export default function GroupPage() {
           </div>
 
           <div className="field">
-            <label>Kimler arasında bölüşülecek?</label>
+            <label>Nasıl bölüşülecek?</label>
             <div className="pill-row">
-              {group.members.map((m) => (
-                <button
-                  type="button"
-                  key={m.id}
-                  className={`pill ${expParticipants.includes(m.id) ? 'active' : ''}`}
-                  onClick={() => toggleParticipant(m.id)}
-                >
-                  {m.name}
-                </button>
-              ))}
+              <button
+                type="button"
+                className={`pill ${splitMode === 'equal' ? 'active' : ''}`}
+                onClick={() => setSplitMode('equal')}
+              >
+                Eşit
+              </button>
+              <button
+                type="button"
+                className={`pill ${splitMode === 'custom' ? 'active' : ''}`}
+                onClick={() => setSplitMode('custom')}
+              >
+                Tutarla
+              </button>
             </div>
           </div>
+
+          {splitMode === 'equal' ? (
+            <div className="field">
+              <label>Kimler arasında bölüşülecek?</label>
+              <div className="pill-row">
+                {group.members.map((m) => (
+                  <button
+                    type="button"
+                    key={m.id}
+                    className={`pill ${expParticipants.includes(m.id) ? 'active' : ''}`}
+                    onClick={() => toggleParticipant(m.id)}
+                  >
+                    {m.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="field">
+              <label>Kim ne kadar payına düşüyor? (boş = pay yok)</label>
+              {group.members.map((m) => (
+                <div className="share-row" key={m.id}>
+                  <span className="share-name">{m.name}</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0"
+                    value={customShares[m.id] || ''}
+                    onChange={(e) => setCustomShares((prev) => ({ ...prev, [m.id]: e.target.value }))}
+                  />
+                </div>
+              ))}
+              {(() => {
+                const total = parseCents(expAmount) || 0;
+                const sum = group.members.reduce((a, m) => a + (parseCents(customShares[m.id] || '') || 0), 0);
+                const diff = total - sum;
+                return (
+                  <p className="share-summary" style={{ color: diff === 0 && total > 0 ? 'var(--positive)' : 'var(--danger)' }}>
+                    Dağıtılan {formatTL(sum / 100)} / {formatTL(total / 100)}
+                    {diff !== 0 && ` · ${diff > 0 ? 'kalan' : 'fazla'} ${formatTL(Math.abs(diff) / 100)}`}
+                  </p>
+                );
+              })()}
+            </div>
+          )}
 
           <button type="submit" className="btn" disabled={addingExpense}>
             {addingExpense ? 'Ekleniyor...' : 'Harcamayı ekle'}
@@ -496,6 +576,7 @@ export default function GroupPage() {
                   <div className="expense-desc">{exp.description}</div>
                   <div className="expense-meta">
                     {payer?.name ?? '?'} ödedi · {exp.shares.length} kişi arasında
+                    {isEvenSplit(exp.shares.map((s) => s.amount)) ? '' : ' (özel bölüşüm)'}
                   </div>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
