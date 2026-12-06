@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../lib/api';
 import { socket } from '../lib/socket';
-import type { Group } from '../lib/types';
+import type { Group, Transaction } from '../lib/types';
 
 function formatTL(n: number) {
   return n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' TL';
@@ -67,6 +67,7 @@ export default function GroupPage() {
 
   const [copied, setCopied] = useState(false);
   const [showDetailedDebts, setShowDetailedDebts] = useState(false);
+  const [settlingKey, setSettlingKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (!groupId) return;
@@ -184,6 +185,29 @@ export default function GroupPage() {
   async function handleDeleteExpense(expenseId: string) {
     try {
       const updated = await api.deleteExpense(groupId!, expenseId);
+      setGroup(updated);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Bir hata oluştu');
+    }
+  }
+
+  async function handleSettle(tx: Transaction) {
+    const key = `${tx.fromId}|${tx.toId}`;
+    setError('');
+    setSettlingKey(key);
+    try {
+      const updated = await api.addSettlement(groupId!, { fromId: tx.fromId, toId: tx.toId, amount: tx.amount });
+      setGroup(updated);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Bir hata oluştu');
+    } finally {
+      setSettlingKey(null);
+    }
+  }
+
+  async function handleDeleteSettlement(settlementId: string) {
+    try {
+      const updated = await api.deleteSettlement(groupId!, settlementId);
       setGroup(updated);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Bir hata oluştu');
@@ -354,11 +378,47 @@ export default function GroupPage() {
               <span className="tx-text">
                 <strong>{tx.fromName}</strong>, <strong>{tx.toName}</strong>'e borçlu
               </span>
-              <span className="tx-amount">{formatTL(tx.amount)}</span>
+              <div className="tx-actions">
+                <span className="tx-amount">{formatTL(tx.amount)}</span>
+                <button
+                  type="button"
+                  className="btn-settle"
+                  disabled={settlingKey !== null}
+                  onClick={() => handleSettle(tx)}
+                >
+                  {settlingKey === `${tx.fromId}|${tx.toId}` ? '...' : 'Ödendi'}
+                </button>
+              </div>
             </div>
           ))
         )}
       </div>
+
+      {group.settlements.length > 0 && (
+        <div className="card">
+          <h2>Ödemeler</h2>
+          {group.settlements.map((st) => {
+            const from = group.members.find((m) => m.id === st.fromId);
+            const to = group.members.find((m) => m.id === st.toId);
+            return (
+              <div className="expense-item" key={st.id}>
+                <div>
+                  <div className="expense-desc">
+                    {from?.name ?? '?'} → {to?.name ?? '?'}
+                  </div>
+                  <div className="expense-meta">Borç kapatma</div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span className="amount">{formatTL(st.amount)}</span>
+                  <button type="button" className="btn-icon" onClick={() => handleDeleteSettlement(st.id)}>
+                    Geri al
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       <div className="card">
         <h2>Harcama ekle</h2>

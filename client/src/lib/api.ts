@@ -42,4 +42,16 @@ export const api = {
     fetch(`${API_URL}/api/groups/${groupId}/expenses/${expenseId}`, {
       method: 'DELETE',
     }).then((r) => handle<Group>(r)),
+
+  addSettlement: (groupId: string, payload: { fromId: string; toId: string; amount: number }) =>
+    fetch(`${API_URL}/api/groups/${groupId}/settlements`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).then((r) => handle<Group>(r)),
+
+  deleteSettlement: (groupId: string, settlementId: string) =>
+    fetch(`${API_URL}/api/groups/${groupId}/settlements/${settlementId}`, {
+      method: 'DELETE',
+    }).then((r) => handle<Group>(r)),
 };

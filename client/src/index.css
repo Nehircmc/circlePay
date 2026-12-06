@@ -505,6 +505,28 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
+.tx-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.btn-settle {
+  background: var(--accent);
+  color: #fff;
+  border: none;
+  padding: 7px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-settle:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .expense-item {
   display: flex;
   align-items: center;

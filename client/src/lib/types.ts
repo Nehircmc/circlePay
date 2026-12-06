@@ -17,6 +17,14 @@ export interface Expense {
   shares: ExpenseShare[];
 }
 
+export interface Settlement {
+  id: string;
+  fromId: string;
+  toId: string;
+  amount: number;
+  createdAt: string;
+}
+
 export interface Balance {
   memberId: string;
   name: string;
@@ -39,6 +47,7 @@ export interface Group {
   created_at: string;
   members: Member[];
   expenses: Expense[];
+  settlements: Settlement[];
   balances: Balance[];
   transactions: Transaction[];
   detailedDebts: Transaction[];

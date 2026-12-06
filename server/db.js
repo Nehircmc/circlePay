@@ -37,6 +37,17 @@ db.exec(`
     amount REAL NOT NULL
   );
 
+  -- Borç kapatma: from_id, to_id'ye amount kadar ödeme yaptı
+  CREATE TABLE IF NOT EXISTS settlements (
+    id TEXT PRIMARY KEY,
+    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    from_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+    to_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+    amount REAL NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_settlements_group ON settlements(group_id);
   CREATE INDEX IF NOT EXISTS idx_members_group ON members(group_id);
   CREATE INDEX IF NOT EXISTS idx_expenses_group ON expenses(group_id);
   CREATE INDEX IF NOT EXISTS idx_shares_expense ON expense_shares(expense_id);

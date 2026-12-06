@@ -91,3 +91,52 @@ test('getGroupSummary: harcaması olmayan grup boş döner', () => {
   assert.deepEqual(transactions, []);
   assert.deepEqual(detailedDebts, []);
 });
+
+function addSettlement(groupId, fromId, toId, amount) {
+  db.prepare('INSERT INTO settlements (id, group_id, from_id, to_id, amount) VALUES (?, ?, ?, ?, ?)').run(id('p'), groupId, fromId, toId, amount);
+}
+
+test('ödeme: tam ödeme borcu kapatır', () => {
+  const { groupId, members: m } = makeGroup(['A', 'B']);
+  addExpense(groupId, m.A, 50, { [m.A]: 25, [m.B]: 25 });
+  addSettlement(groupId, m.B, m.A, 25);
+
+  const { balances, transactions, detailedDebts } = getGroupSummary(groupId);
+  assert.deepEqual(balances.map((b) => b.balance), [0, 0]);
+  assert.deepEqual(transactions, []);
+  assert.deepEqual(detailedDebts, []);
+});
+
+test('ödeme: kısmi ödeme kalan borcu bırakır', () => {
+  const { groupId, members: m } = makeGroup(['A', 'B', 'C']);
+  addExpense(groupId, m.A, 90, { [m.A]: 30, [m.B]: 30, [m.C]: 30 });
+  addSettlement(groupId, m.B, m.A, 10);
+
+  const { transactions, detailedDebts } = getGroupSummary(groupId);
+  assert.deepEqual(fmt(transactions), ['B->A 20', 'C->A 30']);
+  assert.deepEqual(fmt(detailedDebts), ['B->A 20', 'C->A 30']);
+});
+
+test('ödeme: sadeleştirilmiş öneriye göre ödenince herkes ödeşir', () => {
+  const { groupId, members: m } = makeGroup(['Ali', 'Ayşe', 'Can']);
+  addExpense(groupId, m.Ali, 100, { [m.Ali]: 33.33, [m.Ayşe]: 33.33, [m.Can]: 33.34 });
+  addExpense(groupId, m.Ayşe, 30, { [m.Ayşe]: 15, [m.Can]: 15 });
+
+  for (const t of getGroupSummary(groupId).transactions) addSettlement(groupId, t.fromId, t.toId, t.amount);
+
+  const { balances, transactions, detailedDebts } = getGroupSummary(groupId);
+  assert.ok(balances.every((b) => Math.abs(b.balance) < 0.005));
+  assert.deepEqual(transactions, []);
+  assert.deepEqual(detailedDebts, []); // döngü kalmamalı
+});
+
+test('ikili döküm: döngüsel borçlar iptal edilir, net bakiye korunur', () => {
+  const { groupId, members: m } = makeGroup(['A', 'B', 'C']);
+  // B, A'ya 10; C, B'ye 10; A, C'ye 4 borçlu -> döngü 4 kadar iptal
+  addExpense(groupId, m.A, 10, { [m.B]: 10 });
+  addExpense(groupId, m.B, 10, { [m.C]: 10 });
+  addExpense(groupId, m.C, 4, { [m.A]: 4 });
+
+  const { detailedDebts } = getGroupSummary(groupId);
+  assert.deepEqual(fmt(detailedDebts), ['B->A 6', 'C->B 6']);
+});

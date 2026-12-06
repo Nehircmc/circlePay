@@ -32,9 +32,14 @@ function getFullGroup(groupId) {
     exp.shares = shareStmt.all(exp.id);
   }
 
+  const settlements = db.prepare(`
+    SELECT id, from_id AS fromId, to_id AS toId, amount, created_at AS createdAt
+    FROM settlements WHERE group_id = ? ORDER BY created_at DESC, rowid DESC
+  `).all(groupId);
+
   const summary = getGroupSummary(groupId);
 
-  return { ...group, members, expenses, ...summary };
+  return { ...group, members, expenses, settlements, ...summary };
 }
 
 const insertExpenseStmt = db.prepare('INSERT INTO expenses (id, group_id, payer_id, amount, description) VALUES (?, ?, ?, ?, ?)');
@@ -143,6 +148,40 @@ app.delete('/api/groups/:id/expenses/:expenseId', (req, res) => {
   if (!expense) return res.status(404).json({ error: 'Harcama bulunamadı' });
 
   db.prepare('DELETE FROM expenses WHERE id = ?').run(expenseId);
+
+  emitGroupUpdate(groupId);
+  res.json(getFullGroup(groupId));
+});
+
+// --- Borç kapat (ödeme kaydet) ---
+app.post('/api/groups/:id/settlements', (req, res) => {
+  const group = db.prepare('SELECT id FROM groups WHERE id = ?').get(req.params.id);
+  if (!group) return res.status(404).json({ error: 'Grup bulunamadı' });
+
+  const { fromId, toId, amount } = req.body;
+  const memberStmt = db.prepare('SELECT id FROM members WHERE id = ? AND group_id = ?');
+  if (!memberStmt.get(fromId, group.id) || !memberStmt.get(toId, group.id)) {
+    return res.status(400).json({ error: 'Geçersiz kişi' });
+  }
+  if (fromId === toId) return res.status(400).json({ error: 'Kişi kendine ödeme yapamaz' });
+
+  const numAmount = Math.round(Number(amount) * 100) / 100;
+  if (!numAmount || numAmount <= 0) return res.status(400).json({ error: 'Geçersiz tutar' });
+
+  db.prepare('INSERT INTO settlements (id, group_id, from_id, to_id, amount) VALUES (?, ?, ?, ?, ?)')
+    .run(nanoid(10), group.id, fromId, toId, numAmount);
+
+  emitGroupUpdate(group.id);
+  res.json(getFullGroup(group.id));
+});
+
+// --- Ödemeyi geri al ---
+app.delete('/api/groups/:id/settlements/:settlementId', (req, res) => {
+  const { id: groupId, settlementId } = req.params;
+  const settlement = db.prepare('SELECT id FROM settlements WHERE id = ? AND group_id = ?').get(settlementId, groupId);
+  if (!settlement) return res.status(404).json({ error: 'Ödeme bulunamadı' });
+
+  db.prepare('DELETE FROM settlements WHERE id = ?').run(settlementId);
 
   emitGroupUpdate(groupId);
   res.json(getFullGroup(groupId));
