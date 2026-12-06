@@ -1,0 +1,198 @@
+const express = require('express');
+const cors = require('cors');
+const http = require('http');
+const { Server } = require('socket.io');
+const { nanoid } = require('nanoid');
+
+const db = require('./db');
+const { getGroupSummary } = require('./balances');
+const { toCents, fromCents, splitEvenly } = require('./money');
+
+function getFullGroup(groupId) {
+  const group = db.prepare('SELECT id, name, created_at FROM groups WHERE id = ?').get(groupId);
+  if (!group) return null;
+
+  const members = db.prepare('SELECT id, name FROM members WHERE group_id = ? ORDER BY created_at, rowid').all(groupId);
+
+  const expenses = db.prepare(`
+    SELECT id, payer_id AS payerId, amount_cents AS amountCents, description, created_at AS createdAt
+    FROM expenses WHERE group_id = ? ORDER BY created_at DESC, rowid DESC
+  `).all(groupId);
+
+  const shareStmt = db.prepare(
+    'SELECT member_id AS memberId, amount_cents AS amountCents FROM expense_shares WHERE expense_id = ? ORDER BY rowid'
+  );
+  const expensesOut = expenses.map(({ amountCents, ...exp }) => ({
+    ...exp,
+    amount: fromCents(amountCents),
+    shares: shareStmt.all(exp.id).map((s) => ({ memberId: s.memberId, amount: fromCents(s.amountCents) })),
+  }));
+
+  const settlements = db.prepare(`
+    SELECT id, from_id AS fromId, to_id AS toId, amount_cents AS amountCents, created_at AS createdAt
+    FROM settlements WHERE group_id = ? ORDER BY created_at DESC, rowid DESC
+  `).all(groupId).map(({ amountCents, ...s }) => ({ ...s, amount: fromCents(amountCents) }));
+
+  return { ...group, members, expenses: expensesOut, settlements, ...getGroupSummary(groupId) };
+}
+
+const insertExpenseStmt = db.prepare(
+  'INSERT INTO expenses (id, group_id, payer_id, amount_cents, description) VALUES (?, ?, ?, ?, ?)'
+);
+const insertShareStmt = db.prepare(
+  'INSERT INTO expense_shares (id, expense_id, member_id, amount_cents) VALUES (?, ?, ?, ?)'
+);
+
+// Harcama ve payları tek transaction içinde yaz: yarıda kalırsa hiçbiri kaydedilmez
+const insertExpenseWithShares = db.transaction(({ groupId, payerId, amountCents, description, shares }) => {
+  const expenseId = nanoid(10);
+  insertExpenseStmt.run(expenseId, groupId, payerId, amountCents, description);
+  for (const s of shares) insertShareStmt.run(nanoid(10), expenseId, s.memberId, s.amountCents);
+  return expenseId;
+});
+
+function createApp() {
+  const app = express();
+  const server = http.createServer(app);
+  const io = new Server(server, { cors: { origin: '*' } });
+
+  app.use(cors());
+  app.use(express.json());
+
+  function emitGroupUpdate(groupId) {
+    const full = getFullGroup(groupId);
+    if (full) io.to(groupId).emit('group:update', full);
+  }
+
+  function memberIdsOf(groupId) {
+    return db.prepare('SELECT id FROM members WHERE group_id = ? ORDER BY created_at, rowid').all(groupId).map((m) => m.id);
+  }
+
+  // --- Grup oluştur ---
+  app.post('/api/groups', (req, res) => {
+    const { name, memberNames } = req.body;
+    if (!name || !name.trim()) {
+      return res.status(400).json({ error: 'Grup adı gerekli' });
+    }
+
+    const id = nanoid(8);
+    db.transaction(() => {
+      db.prepare('INSERT INTO groups (id, name) VALUES (?, ?)').run(id, name.trim());
+      if (Array.isArray(memberNames)) {
+        const insertMember = db.prepare('INSERT INTO members (id, group_id, name) VALUES (?, ?, ?)');
+        for (const mn of memberNames) {
+          if (mn && mn.trim()) insertMember.run(nanoid(8), id, mn.trim());
+        }
+      }
+    })();
+
+    res.json(getFullGroup(id));
+  });
+
+  // --- Grup bilgisi ---
+  app.get('/api/groups/:id', (req, res) => {
+    const full = getFullGroup(req.params.id);
+    if (!full) return res.status(404).json({ error: 'Grup bulunamadı' });
+    res.json(full);
+  });
+
+  // --- Gruba üye ekle ---
+  app.post('/api/groups/:id/members', (req, res) => {
+    const group = db.prepare('SELECT id FROM groups WHERE id = ?').get(req.params.id);
+    if (!group) return res.status(404).json({ error: 'Grup bulunamadı' });
+
+    const { name } = req.body;
+    if (!name || !name.trim()) return res.status(400).json({ error: 'İsim gerekli' });
+
+    db.prepare('INSERT INTO members (id, group_id, name) VALUES (?, ?, ?)').run(nanoid(8), group.id, name.trim());
+
+    emitGroupUpdate(group.id);
+    res.json(getFullGroup(group.id));
+  });
+
+  // --- Harcama ekle ---
+  app.post('/api/groups/:id/expenses', (req, res) => {
+    const group = db.prepare('SELECT id FROM groups WHERE id = ?').get(req.params.id);
+    if (!group) return res.status(404).json({ error: 'Grup bulunamadı' });
+
+    const { payerId, amount, description, participantIds } = req.body;
+    const validMembers = memberIdsOf(group.id);
+
+    if (!validMembers.includes(payerId)) return res.status(400).json({ error: 'Geçersiz ödeyen kişi' });
+
+    const amountCents = toCents(amount);
+    if (!amountCents) return res.status(400).json({ error: 'Geçersiz tutar' });
+
+    let participants = Array.isArray(participantIds) && participantIds.length > 0 ? participantIds : validMembers;
+    participants = [...new Set(participants)].filter((p) => validMembers.includes(p));
+    if (participants.length === 0) return res.status(400).json({ error: 'Katılımcı bulunamadı' });
+
+    const shares = splitEvenly(amountCents, participants.length).map((c, i) => ({ memberId: participants[i], amountCents: c }));
+    insertExpenseWithShares({
+      groupId: group.id,
+      payerId,
+      amountCents,
+      description: typeof description === 'string' ? description.trim() : '',
+      shares,
+    });
+
+    emitGroupUpdate(group.id);
+    res.json(getFullGroup(group.id));
+  });
+
+  // --- Harcama sil ---
+  app.delete('/api/groups/:id/expenses/:expenseId', (req, res) => {
+    const { id: groupId, expenseId } = req.params;
+    const expense = db.prepare('SELECT id FROM expenses WHERE id = ? AND group_id = ?').get(expenseId, groupId);
+    if (!expense) return res.status(404).json({ error: 'Harcama bulunamadı' });
+
+    db.prepare('DELETE FROM expenses WHERE id = ?').run(expenseId);
+
+    emitGroupUpdate(groupId);
+    res.json(getFullGroup(groupId));
+  });
+
+  // --- Borç kapat (ödeme kaydet) ---
+  app.post('/api/groups/:id/settlements', (req, res) => {
+    const group = db.prepare('SELECT id FROM groups WHERE id = ?').get(req.params.id);
+    if (!group) return res.status(404).json({ error: 'Grup bulunamadı' });
+
+    const { fromId, toId, amount } = req.body;
+    const validMembers = memberIdsOf(group.id);
+    if (!validMembers.includes(fromId) || !validMembers.includes(toId)) {
+      return res.status(400).json({ error: 'Geçersiz kişi' });
+    }
+    if (fromId === toId) return res.status(400).json({ error: 'Kişi kendine ödeme yapamaz' });
+
+    const amountCents = toCents(amount);
+    if (!amountCents) return res.status(400).json({ error: 'Geçersiz tutar' });
+
+    db.prepare('INSERT INTO settlements (id, group_id, from_id, to_id, amount_cents) VALUES (?, ?, ?, ?, ?)')
+      .run(nanoid(10), group.id, fromId, toId, amountCents);
+
+    emitGroupUpdate(group.id);
+    res.json(getFullGroup(group.id));
+  });
+
+  // --- Ödemeyi geri al ---
+  app.delete('/api/groups/:id/settlements/:settlementId', (req, res) => {
+    const { id: groupId, settlementId } = req.params;
+    const settlement = db.prepare('SELECT id FROM settlements WHERE id = ? AND group_id = ?').get(settlementId, groupId);
+    if (!settlement) return res.status(404).json({ error: 'Ödeme bulunamadı' });
+
+    db.prepare('DELETE FROM settlements WHERE id = ?').run(settlementId);
+
+    emitGroupUpdate(groupId);
+    res.json(getFullGroup(groupId));
+  });
+
+  io.on('connection', (socket) => {
+    socket.on('group:join', (groupId) => {
+      socket.join(groupId);
+    });
+  });
+
+  return { app, server, io };
+}
+
+module.exports = { createApp };

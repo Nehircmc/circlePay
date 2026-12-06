@@ -1,0 +1,110 @@
+// API uçtan uca testleri: gerçek HTTP sunucusu, bellek içi veritabanı.
+process.env.DB_PATH = ':memory:';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createApp } = require('./app');
+
+let base;
+let server;
+
+test.before(async () => {
+  ({ server } = createApp());
+  await new Promise((resolve) => server.listen(0, resolve));
+  base = `http://127.0.0.1:${server.address().port}/api`;
+});
+
+test.after(() => new Promise((resolve) => server.close(resolve)));
+
+async function call(method, path, body) {
+  const res = await fetch(base + path, {
+    method,
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  return { status: res.status, data: await res.json() };
+}
+
+async function newGroup(names = ['Ali', 'Ayşe', 'Can']) {
+  const { status, data } = await call('POST', '/groups', { name: 'Test', memberNames: names });
+  assert.equal(status, 200);
+  const ids = Object.fromEntries(data.members.map((m) => [m.name, m.id]));
+  return { g: data, ids };
+}
+
+const fmt = (txs) => txs.map((t) => `${t.fromName}->${t.toName} ${t.amount}`).sort();
+
+test('grup oluşturma ve okuma', async () => {
+  const { g, ids } = await newGroup();
+  assert.equal(g.name, 'Test');
+  assert.deepEqual(Object.keys(ids), ['Ali', 'Ayşe', 'Can']); // ekleme sırası korunur
+  const { status, data } = await call('GET', `/groups/${g.id}`);
+  assert.equal(status, 200);
+  assert.equal(data.members.length, 3);
+  assert.deepEqual(data.settlements, []);
+  assert.equal((await call('GET', '/groups/yokyokyok')).status, 404);
+  assert.equal((await call('POST', '/groups', { name: '  ' })).status, 400);
+});
+
+test('eşit bölüşüm: kuruş kaybolmaz, tutarlar TL döner', async () => {
+  const { g, ids } = await newGroup();
+  const { status, data } = await call('POST', `/groups/${g.id}/expenses`, { payerId: ids.Ali, amount: 100, description: 'Yemek' });
+  assert.equal(status, 200);
+  const exp = data.expenses[0];
+  assert.equal(exp.amount, 100);
+  assert.deepEqual(exp.shares.map((s) => s.amount), [33.34, 33.33, 33.33]);
+  assert.deepEqual(fmt(data.transactions), ['Ayşe->Ali 33.33', 'Can->Ali 33.33']);
+});
+
+test('harcama: tekrarlanan veya yabancı katılımcılar ayıklanır', async () => {
+  const { g, ids } = await newGroup();
+  const { data } = await call('POST', `/groups/${g.id}/expenses`, {
+    payerId: ids.Ali, amount: 10, participantIds: [ids.Ali, ids.Ali, 'yabanci', ids.Can],
+  });
+  assert.deepEqual(data.expenses[0].shares.map((s) => [s.memberId, s.amount]), [[ids.Ali, 5], [ids.Can, 5]]);
+});
+
+test('harcama: geçersiz istekler reddedilir', async () => {
+  const { g, ids } = await newGroup();
+  const bad = [
+    { payerId: 'yok', amount: 10 },
+    { payerId: ids.Ali, amount: 0 },
+    { payerId: ids.Ali, amount: -3 },
+    { payerId: ids.Ali, amount: 'abc' },
+    { payerId: ids.Ali, amount: 1.234 },
+    { payerId: ids.Ali, amount: 10, participantIds: ['yabanci'] },
+  ];
+  for (const body of bad) {
+    const { status } = await call('POST', `/groups/${g.id}/expenses`, body);
+    assert.equal(status, 400, JSON.stringify(body));
+  }
+  assert.equal((await call('GET', `/groups/${g.id}`)).data.expenses.length, 0);
+});
+
+test('harcama silme', async () => {
+  const { g, ids } = await newGroup();
+  const { data } = await call('POST', `/groups/${g.id}/expenses`, { payerId: ids.Ali, amount: 30 });
+  const expId = data.expenses[0].id;
+  const other = await newGroup();
+  assert.equal((await call('DELETE', `/groups/${other.g.id}/expenses/${expId}`)).status, 404); // başka gruptan silinemez
+  const del = await call('DELETE', `/groups/${g.id}/expenses/${expId}`);
+  assert.equal(del.status, 200);
+  assert.deepEqual(del.data.expenses, []);
+  assert.deepEqual(del.data.transactions, []);
+});
+
+test('ödeme kaydetme ve geri alma', async () => {
+  const { g, ids } = await newGroup(['A', 'B']);
+  await call('POST', `/groups/${g.id}/expenses`, { payerId: ids.A, amount: 50 });
+  const paid = await call('POST', `/groups/${g.id}/settlements`, { fromId: ids.B, toId: ids.A, amount: 25 });
+  assert.equal(paid.status, 200);
+  assert.deepEqual(paid.data.transactions, []);
+  assert.deepEqual(paid.data.settlements.map((s) => s.amount), [25]);
+
+  const undo = await call('DELETE', `/groups/${g.id}/settlements/${paid.data.settlements[0].id}`);
+  assert.deepEqual(fmt(undo.data.transactions), ['B->A 25']);
+
+  assert.equal((await call('POST', `/groups/${g.id}/settlements`, { fromId: ids.A, toId: ids.A, amount: 5 })).status, 400);
+  assert.equal((await call('POST', `/groups/${g.id}/settlements`, { fromId: ids.A, toId: 'yok', amount: 5 })).status, 400);
+  assert.equal((await call('POST', `/groups/${g.id}/settlements`, { fromId: ids.B, toId: ids.A, amount: 0 })).status, 400);
+});

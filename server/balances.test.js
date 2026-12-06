@@ -7,6 +7,8 @@ const assert = require('node:assert/strict');
 const db = require('./db');
 const { simplifyDebts, getGroupSummary } = require('./balances');
 
+const c = (tl) => Math.round(tl * 100); // TL -> kuruş
+
 let seq = 0;
 const id = (p) => `${p}${++seq}`;
 
@@ -21,41 +23,41 @@ function makeGroup(names) {
   return { groupId, members };
 }
 
-// shares: { isim: tutar }
+// Tutarlar TL olarak verilir, kuruşa çevrilip kaydedilir. shares: { üyeId: tutar }
 function addExpense(groupId, payerId, amount, shares) {
   const expenseId = id('e');
-  db.prepare('INSERT INTO expenses (id, group_id, payer_id, amount) VALUES (?, ?, ?, ?)').run(expenseId, groupId, payerId, amount);
+  db.prepare('INSERT INTO expenses (id, group_id, payer_id, amount_cents) VALUES (?, ?, ?, ?)').run(expenseId, groupId, payerId, c(amount));
   for (const [memberId, share] of Object.entries(shares)) {
-    db.prepare('INSERT INTO expense_shares (id, expense_id, member_id, amount) VALUES (?, ?, ?, ?)').run(id('s'), expenseId, memberId, share);
+    db.prepare('INSERT INTO expense_shares (id, expense_id, member_id, amount_cents) VALUES (?, ?, ?, ?)').run(id('s'), expenseId, memberId, c(share));
   }
 }
 
 const fmt = (txs) => txs.map((t) => `${t.fromName}->${t.toName} ${t.amount}`).sort();
 
-test('simplifyDebts: borçlar alacaklarla en az işlemle eşleşir', () => {
+test('simplifyDebts (kuruş): borçlar alacaklarla en az işlemle eşleşir', () => {
   const txs = simplifyDebts([
-    { memberId: 'a', name: 'A', balance: 60 },
-    { memberId: 'b', name: 'B', balance: -20 },
-    { memberId: 'c', name: 'C', balance: -40 },
+    { memberId: 'a', name: 'A', balance: 6000 },
+    { memberId: 'b', name: 'B', balance: -2000 },
+    { memberId: 'c', name: 'C', balance: -4000 },
   ]);
-  assert.deepEqual(fmt(txs), ['B->A 20', 'C->A 40']);
+  assert.deepEqual(fmt(txs), ['B->A 2000', 'C->A 4000']);
 });
 
 test('simplifyDebts: herkes ödeşmişse işlem yok', () => {
   assert.deepEqual(simplifyDebts([
     { memberId: 'a', name: 'A', balance: 0 },
-    { memberId: 'b', name: 'B', balance: 0.004 },
+    { memberId: 'b', name: 'B', balance: 0 },
   ]), []);
 });
 
 test('simplifyDebts: zincir borç tek işleme iner', () => {
   // A, B'ye 10; B, C'ye 10 borçlu -> net: A -10, B 0, C +10
   const txs = simplifyDebts([
-    { memberId: 'a', name: 'A', balance: -10 },
+    { memberId: 'a', name: 'A', balance: -1000 },
     { memberId: 'b', name: 'B', balance: 0 },
-    { memberId: 'c', name: 'C', balance: 10 },
+    { memberId: 'c', name: 'C', balance: 1000 },
   ]);
-  assert.deepEqual(fmt(txs), ['A->C 10']);
+  assert.deepEqual(fmt(txs), ['A->C 1000']);
 });
 
 test('getGroupSummary: bakiyeler sıfıra toplanır, kuruş farkı kaybolmaz', () => {
@@ -68,7 +70,7 @@ test('getGroupSummary: bakiyeler sıfıra toplanır, kuruş farkı kaybolmaz', (
   assert.deepEqual(byName, { Ali: 66.67, Ayşe: -18.33, Can: -48.34 });
 
   const total = balances.reduce((s, b) => s + b.balance, 0);
-  assert.ok(Math.abs(total) < 0.005);
+  assert.equal(c(total), 0);
 
   assert.deepEqual(fmt(transactions), ['Ayşe->Ali 18.33', 'Can->Ali 48.34']);
   assert.deepEqual(fmt(detailedDebts), ['Ayşe->Ali 33.33', 'Can->Ali 33.34', 'Can->Ayşe 15']);
@@ -93,7 +95,7 @@ test('getGroupSummary: harcaması olmayan grup boş döner', () => {
 });
 
 function addSettlement(groupId, fromId, toId, amount) {
-  db.prepare('INSERT INTO settlements (id, group_id, from_id, to_id, amount) VALUES (?, ?, ?, ?, ?)').run(id('p'), groupId, fromId, toId, amount);
+  db.prepare('INSERT INTO settlements (id, group_id, from_id, to_id, amount_cents) VALUES (?, ?, ?, ?, ?)').run(id('p'), groupId, fromId, toId, c(amount));
 }
 
 test('ödeme: tam ödeme borcu kapatır', () => {
@@ -125,7 +127,7 @@ test('ödeme: sadeleştirilmiş öneriye göre ödenince herkes ödeşir', () =>
   for (const t of getGroupSummary(groupId).transactions) addSettlement(groupId, t.fromId, t.toId, t.amount);
 
   const { balances, transactions, detailedDebts } = getGroupSummary(groupId);
-  assert.ok(balances.every((b) => Math.abs(b.balance) < 0.005));
+  assert.ok(balances.every((b) => b.balance === 0));
   assert.deepEqual(transactions, []);
   assert.deepEqual(detailedDebts, []); // döngü kalmamalı
 });

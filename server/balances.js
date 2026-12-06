@@ -1,28 +1,30 @@
 const db = require('./db');
+const { fromCents } = require('./money');
 
-function round2(n) {
-  return Math.round((n + Number.EPSILON) * 100) / 100;
-}
+// Bu dosyadaki tüm hesaplar kuruş cinsinden tam sayılarla yapılır (yuvarlama hatası yok).
+// Dışarıya verilen sonuçlarda tutarlar TL'ye çevrilir.
 
-// Net balance per member: positive = alacaklı (para alacak), negative = borçlu
-function computeNetBalances(groupId) {
-  const members = db.prepare('SELECT id, name FROM members WHERE group_id = ?').all(groupId);
+// Üye başına net bakiye (kuruş): pozitif = alacaklı, negatif = borçlu
+function computeNetBalancesCents(groupId) {
+  const members = db.prepare('SELECT id, name FROM members WHERE group_id = ? ORDER BY created_at, rowid').all(groupId);
 
   const paid = db.prepare(`
-    SELECT payer_id AS memberId, SUM(amount) AS total
+    SELECT payer_id AS memberId, SUM(amount_cents) AS total
     FROM expenses WHERE group_id = ?
     GROUP BY payer_id
   `).all(groupId);
 
   const owed = db.prepare(`
-    SELECT es.member_id AS memberId, SUM(es.amount) AS total
+    SELECT es.member_id AS memberId, SUM(es.amount_cents) AS total
     FROM expense_shares es
     JOIN expenses e ON e.id = es.expense_id
     WHERE e.group_id = ?
     GROUP BY es.member_id
   `).all(groupId);
 
-  const settlements = db.prepare('SELECT from_id AS fromId, to_id AS toId, amount FROM settlements WHERE group_id = ?').all(groupId);
+  const settlements = db.prepare(
+    'SELECT from_id AS fromId, to_id AS toId, amount_cents AS amount FROM settlements WHERE group_id = ?'
+  ).all(groupId);
 
   const paidMap = new Map(paid.map((p) => [p.memberId, p.total]));
   const owedMap = new Map(owed.map((o) => [o.memberId, o.total]));
@@ -39,25 +41,19 @@ function computeNetBalances(groupId) {
     const totalPaid = paidMap.get(m.id) || 0;
     const totalOwed = owedMap.get(m.id) || 0;
     const settled = settledMap.get(m.id) || 0;
-    return {
-      memberId: m.id,
-      name: m.name,
-      paid: round2(totalPaid),
-      owed: round2(totalOwed),
-      balance: round2(totalPaid - totalOwed + settled),
-    };
+    return { memberId: m.id, name: m.name, paid: totalPaid, owed: totalOwed, balance: totalPaid - totalOwed + settled };
   });
 }
 
-// Minimum işlem sayısıyla borç sadeleştirme (greedy en büyük alacaklı - en büyük borçlu eşleştirmesi)
+// Minimum işlem sayısıyla borç sadeleştirme (greedy: en büyük borçlu ↔ en büyük alacaklı). Girdi ve çıktı kuruş.
 function simplifyDebts(netBalances) {
   const creditors = netBalances
-    .filter((b) => b.balance > 0.005)
+    .filter((b) => b.balance > 0)
     .map((b) => ({ memberId: b.memberId, name: b.name, amount: b.balance }))
     .sort((a, b) => b.amount - a.amount);
 
   const debtors = netBalances
-    .filter((b) => b.balance < -0.005)
+    .filter((b) => b.balance < 0)
     .map((b) => ({ memberId: b.memberId, name: b.name, amount: -b.balance }))
     .sort((a, b) => b.amount - a.amount);
 
@@ -68,37 +64,27 @@ function simplifyDebts(netBalances) {
   while (i < debtors.length && j < creditors.length) {
     const debtor = debtors[i];
     const creditor = creditors[j];
-    const amount = round2(Math.min(debtor.amount, creditor.amount));
+    const amount = Math.min(debtor.amount, creditor.amount);
 
-    if (amount > 0.005) {
-      transactions.push({
-        fromId: debtor.memberId,
-        fromName: debtor.name,
-        toId: creditor.memberId,
-        toName: creditor.name,
-        amount,
-      });
-    }
+    transactions.push({ fromId: debtor.memberId, fromName: debtor.name, toId: creditor.memberId, toName: creditor.name, amount });
 
-    debtor.amount = round2(debtor.amount - amount);
-    creditor.amount = round2(creditor.amount - amount);
-
-    if (debtor.amount <= 0.005) i++;
-    if (creditor.amount <= 0.005) j++;
+    debtor.amount -= amount;
+    creditor.amount -= amount;
+    if (debtor.amount === 0) i++;
+    if (creditor.amount === 0) j++;
   }
 
   return transactions;
 }
 
-// İkili (pairwise) borçlar: her harcamadan doğan borcu, sadece o iki kişi arasında
-// netleştirir (global sadeleştirme yapmaz). "Kim kimden, hangi harcamadan borçlu
-// kaldı" sorusuna, minimum işlem sayısına indirgemeden cevap verir.
-function computePairwiseDebts(groupId) {
+// İkili (pairwise) borçlar (kuruş): her harcamadan doğan borcu sadece o iki kişi arasında
+// netleştirir (global sadeleştirme yapmaz), ardından borç döngülerini iptal eder.
+function computePairwiseDebtsCents(groupId) {
   const members = db.prepare('SELECT id, name FROM members WHERE group_id = ?').all(groupId);
   const nameById = new Map(members.map((m) => [m.id, m.name]));
 
   const rows = db.prepare(`
-    SELECT e.payer_id AS payerId, es.member_id AS memberId, es.amount AS amount
+    SELECT e.payer_id AS payerId, es.member_id AS memberId, es.amount_cents AS amount
     FROM expense_shares es
     JOIN expenses e ON e.id = es.expense_id
     WHERE e.group_id = ? AND es.member_id != e.payer_id
@@ -107,7 +93,7 @@ function computePairwiseDebts(groupId) {
   // A'nın B'ye ödemesi, ikili netleştirmede "A, B'nin yerine ödedi" gibi sayılır
   // (B'nin A'ya borcu); böylece A'nın B'ye olan borcundan düşer
   const settlementRows = db.prepare(`
-    SELECT from_id AS payerId, to_id AS memberId, amount FROM settlements WHERE group_id = ?
+    SELECT from_id AS payerId, to_id AS memberId, amount_cents AS amount FROM settlements WHERE group_id = ?
   `).all(groupId);
   rows.push(...settlementRows);
 
@@ -116,7 +102,7 @@ function computePairwiseDebts(groupId) {
   for (const { payerId, memberId, amount } of rows) {
     if (!owed.has(memberId)) owed.set(memberId, new Map());
     const m = owed.get(memberId);
-    m.set(payerId, round2((m.get(payerId) || 0) + amount));
+    m.set(payerId, (m.get(payerId) || 0) + amount);
   }
 
   const seen = new Set();
@@ -127,19 +113,16 @@ function computePairwiseDebts(groupId) {
       if (seen.has(pairKey)) continue;
       seen.add(pairKey);
 
-      const aOwesB = owed.get(debtorId)?.get(creditorId) || 0;
-      const bOwesA = owed.get(creditorId)?.get(debtorId) || 0;
-      const net = round2(aOwesB - bOwesA);
-
-      if (net > 0.005) {
+      const net = (owed.get(debtorId)?.get(creditorId) || 0) - (owed.get(creditorId)?.get(debtorId) || 0);
+      if (net > 0) {
         debts.push({ fromId: debtorId, fromName: nameById.get(debtorId), toId: creditorId, toName: nameById.get(creditorId), amount: net });
-      } else if (net < -0.005) {
-        debts.push({ fromId: creditorId, fromName: nameById.get(creditorId), toId: debtorId, toName: nameById.get(debtorId), amount: round2(-net) });
+      } else if (net < 0) {
+        debts.push({ fromId: creditorId, fromName: nameById.get(creditorId), toId: debtorId, toName: nameById.get(debtorId), amount: -net });
       }
     }
   }
 
-  const result = cancelCycles(debts).filter((d) => d.amount > 0.005);
+  const result = cancelCycles(debts).filter((d) => d.amount > 0);
   result.sort((a, b) => b.amount - a.amount);
   return result;
 }
@@ -152,7 +135,7 @@ function cancelCycles(debts) {
   function findCycle() {
     const out = new Map();
     for (const e of edges) {
-      if (e.amount <= 0.005) continue;
+      if (e.amount <= 0) continue;
       if (!out.has(e.fromId)) out.set(e.fromId, []);
       out.get(e.fromId).push(e);
     }
@@ -184,19 +167,27 @@ function cancelCycles(debts) {
     return null;
   }
 
+  // Her turda en az bir kenar sıfırlandığı için döngü sonlanır.
   let cycle;
   while ((cycle = findCycle())) {
     const min = Math.min(...cycle.map((e) => e.amount));
-    for (const e of cycle) e.amount = round2(e.amount - min);
+    for (const e of cycle) e.amount -= min;
   }
   return edges;
 }
 
+const txToTL = (t) => ({ ...t, amount: fromCents(t.amount) });
+
+// API'ye giden özet: tutarlar TL
 function getGroupSummary(groupId) {
-  const netBalances = computeNetBalances(groupId);
+  const netBalances = computeNetBalancesCents(groupId);
   const transactions = simplifyDebts(netBalances);
-  const detailedDebts = computePairwiseDebts(groupId);
-  return { balances: netBalances, transactions, detailedDebts };
+  const detailedDebts = computePairwiseDebtsCents(groupId);
+  return {
+    balances: netBalances.map((b) => ({ ...b, paid: fromCents(b.paid), owed: fromCents(b.owed), balance: fromCents(b.balance) })),
+    transactions: transactions.map(txToTL),
+    detailedDebts: detailedDebts.map(txToTL),
+  };
 }
 
-module.exports = { computeNetBalances, simplifyDebts, computePairwiseDebts, getGroupSummary, round2 };
+module.exports = { computeNetBalancesCents, simplifyDebts, computePairwiseDebtsCents, cancelCycles, getGroupSummary };
