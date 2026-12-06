@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { api } from '../lib/api';
+import { api, PIN_RE } from '../lib/api';
 
 export default function Home() {
   const navigate = useNavigate();
   const [groupName, setGroupName] = useState('');
+  const [pin, setPin] = useState('');
   const [memberNames, setMemberNames] = useState(['', '']);
   const [joinCode, setJoinCode] = useState('');
   const [error, setError] = useState('');
@@ -30,11 +31,15 @@ export default function Home() {
       setError('Grup adı gerekli');
       return;
     }
+    if (!PIN_RE.test(pin)) {
+      setError("PIN 6-12 haneli bir sayı olmalı");
+      return;
+    }
 
     setLoading(true);
     try {
       const names = memberNames.map((m) => m.trim()).filter(Boolean);
-      const group = await api.createGroup(groupName.trim(), names);
+      const group = await api.createGroup(groupName.trim(), names, pin);
       navigate(`/grup/${group.id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Bir hata oluştu');
@@ -77,6 +82,20 @@ export default function Home() {
               value={groupName}
               onChange={(e) => setGroupName(e.target.value)}
             />
+          </div>
+
+          <div className="field">
+            <label>Grup PIN'i (6-12 hane)</label>
+            <input
+              type="password"
+              inputMode="numeric"
+              autoComplete="new-password"
+              placeholder="••••••"
+              maxLength={12}
+              value={pin}
+              onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
+            />
+            <p className="field-hint">Linki bilen biri gruba girmek için bu PIN'i de bilmeli. PIN'i arkadaşlarına ayrıca ilet.</p>
           </div>
 
           <div className="field">

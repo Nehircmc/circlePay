@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { api, type ExpensePayload } from '../lib/api';
+import { api, clearToken, errorMessage, getToken, isPinRequired, PIN_RE, type ExpensePayload } from '../lib/api';
 import { socket } from '../lib/socket';
 import { formatTL, isEvenSplit, parseCents } from '../lib/money';
 import type { Expense, Group, Transaction } from '../lib/types';
@@ -52,6 +52,13 @@ export default function GroupPage() {
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState('');
+  // PIN kilidi: anahtar yok/geçersizse true. authVersion artınca grup ve socket yeniden yüklenir.
+  const [locked, setLocked] = useState(false);
+  const [authVersion, setAuthVersion] = useState(0);
+  const [pinInput, setPinInput] = useState('');
+  const [unlocking, setUnlocking] = useState(false);
+  const [newPin, setNewPin] = useState('');
+  const [pinMessage, setPinMessage] = useState('');
 
   const [myMemberId, setMyMemberId] = useState<string | null>(
     groupId ? localStorage.getItem(myMemberKey(groupId)) : null
@@ -86,22 +93,40 @@ export default function GroupPage() {
       .then((g) => {
         if (cancelled) return;
         setGroup(g);
+        setLocked(false);
+        setNotFound(false);
         setExpParticipants(g.members.map((m) => m.id));
       })
-      .catch(() => !cancelled && setNotFound(true))
+      .catch((err) => {
+        if (cancelled) return;
+        if (isPinRequired(err)) {
+          clearToken(groupId);
+          setGroup(null);
+          setLocked(true);
+        } else {
+          setNotFound(true);
+        }
+      })
       .finally(() => !cancelled && setLoading(false));
 
-    socket.connect();
-    socket.emit('group:join', groupId);
+    const join = () => socket.emit('group:join', { groupId, token: getToken(groupId) }, () => {});
     const onUpdate = (g: Group) => setGroup(g);
+    // PIN başka bir cihazdan değiştirildi: elimizdeki anahtarla yeniden dene (bizim değiştirdiysek yenisi kayıtlı)
+    const onLocked = (id: string) => id === groupId && setAuthVersion((v) => v + 1);
+    socket.on('connect', join); // bağlantı kopup gelince odaya yeniden katıl
     socket.on('group:update', onUpdate);
+    socket.on('group:locked', onLocked);
+    socket.connect();
+    if (socket.connected) join();
 
     return () => {
       cancelled = true;
+      socket.off('connect', join);
       socket.off('group:update', onUpdate);
+      socket.off('group:locked', onLocked);
       socket.disconnect();
     };
-  }, [groupId]);
+  }, [groupId, authVersion]);
 
   useEffect(() => {
     if (group && !expPayerId && myMemberId) {
@@ -121,7 +146,62 @@ export default function GroupPage() {
     }
   }, [group, editingExpenseId]);
 
+  async function handleUnlock(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    if (!PIN_RE.test(pinInput)) {
+      setError('PIN 6-12 haneli bir sayı olmalı');
+      return;
+    }
+    setUnlocking(true);
+    try {
+      await api.unlock(groupId!, pinInput);
+      setPinInput('');
+      setLoading(true);
+      setAuthVersion((v) => v + 1);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setUnlocking(false);
+    }
+  }
+
   if (loading) return <div className="center">Yükleniyor...</div>;
+
+  if (locked && groupId) {
+    return (
+      <>
+        <div className="top-bar">
+          <Link to="/" className="back-link">
+            ← Ana sayfa
+          </Link>
+        </div>
+        <h1>🔒 PIN gerekli</h1>
+        <p className="subtitle">Bu grup PIN ile korunuyor. PIN'i grubu kuran kişiden öğrenebilirsin.</p>
+        {error && <div className="error">{error}</div>}
+        <div className="card">
+          <form onSubmit={handleUnlock}>
+            <div className="row">
+              <input
+                type="password"
+                inputMode="numeric"
+                autoComplete="current-password"
+                placeholder="Grup PIN'i"
+                maxLength={12}
+                autoFocus
+                value={pinInput}
+                onChange={(e) => setPinInput(e.target.value.replace(/\D/g, ''))}
+              />
+              <button type="submit" className="btn" style={{ flex: '0 0 auto', width: 100 }} disabled={unlocking}>
+                {unlocking ? '...' : 'Gir'}
+              </button>
+            </div>
+          </form>
+        </div>
+      </>
+    );
+  }
+
   if (notFound || !group || !groupId) {
     return (
       <div className="center">
@@ -143,6 +223,37 @@ export default function GroupPage() {
     .slice(0, 3);
   const myBalance = group.balances.find((b) => b.memberId === myMemberId)?.balance ?? 0;
 
+  // Anahtar geçersiz olduysa (PIN değişti) kilit ekranına dön; değilse hatayı göster
+  function handleError(err: unknown) {
+    if (isPinRequired(err)) {
+      clearToken(groupId!);
+      setGroup(null);
+      setLocked(true);
+      setError('PIN değişmiş olabilir, lütfen tekrar gir.');
+      return;
+    }
+    setError(errorMessage(err));
+  }
+
+  async function handleSetPin(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    setPinMessage('');
+    if (!PIN_RE.test(newPin)) {
+      setError('PIN 6-12 haneli bir sayı olmalı');
+      return;
+    }
+    try {
+      const updated = await api.setPin(groupId!, newPin);
+      setGroup(updated);
+      setNewPin('');
+      setPinMessage('PIN kaydedildi. Diğer cihazlar yeni PIN ile tekrar giriş yapmalı.');
+      setAuthVersion((v) => v + 1); // socket'e yeni anahtarla yeniden katıl
+    } catch (err) {
+      handleError(err);
+    }
+  }
+
   async function handlePickMember(id: string) {
     localStorage.setItem(myMemberKey(groupId!), id);
     setMyMemberId(id);
@@ -161,7 +272,7 @@ export default function GroupPage() {
       setNewMemberName('');
       setExpParticipants(updated.members.map((m) => m.id));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Bir hata oluştu');
+      handleError(err);
     }
   }
 
@@ -254,7 +365,7 @@ export default function GroupPage() {
         setCustomShares({});
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Bir hata oluştu');
+      handleError(err);
     } finally {
       setAddingExpense(false);
     }
@@ -278,7 +389,7 @@ export default function GroupPage() {
       setGroup(updated);
       setRenamingId(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Bir hata oluştu');
+      handleError(err);
     }
   }
 
@@ -295,7 +406,7 @@ export default function GroupPage() {
         setMyMemberId(null);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Bir hata oluştu');
+      handleError(err);
     }
   }
 
@@ -306,7 +417,7 @@ export default function GroupPage() {
       if (expenseId === editingExpenseId) resetExpenseForm();
       setGroup(updated);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Bir hata oluştu');
+      handleError(err);
     }
   }
 
@@ -318,7 +429,7 @@ export default function GroupPage() {
       const updated = await api.addSettlement(groupId!, { fromId: tx.fromId, toId: tx.toId, amount: tx.amount });
       setGroup(updated);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Bir hata oluştu');
+      handleError(err);
     } finally {
       setSettlingKey(null);
     }
@@ -329,7 +440,7 @@ export default function GroupPage() {
       const updated = await api.deleteSettlement(groupId!, settlementId);
       setGroup(updated);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Bir hata oluştu');
+      handleError(err);
     }
   }
 
@@ -457,6 +568,7 @@ export default function GroupPage() {
           <button type="button" className="cell-action" onClick={handleCopyLink}>
             {copied ? '✓ Kopyalandı' : 'Linki kopyala'}
           </button>
+          {group.hasPin && <span className="cell-sub">PIN'i ayrıca ilet</span>}
         </div>
 
         <div className="cell cell-price">
@@ -766,6 +878,38 @@ export default function GroupPage() {
             </button>
           </div>
         </form>
+      </div>
+
+      <div className="card">
+        <h2>Grup PIN'i</h2>
+        {!group.hasPin && (
+          <div className="notice">
+            ⚠️ Bu grubun PIN'i yok: linki bilen herkes harcamaları görebilir ve değiştirebilir. Bir PIN belirle.
+          </div>
+        )}
+        {group.hasPin && (
+          <p className="cell-sub" style={{ marginTop: 0 }}>
+            PIN'i değiştirirsen bu cihaz dışındaki herkes yeni PIN'i girmek zorunda kalır. Grubu linki ele geçiren
+            birinden korumak için kullanabilirsin.
+          </p>
+        )}
+        <form onSubmit={handleSetPin}>
+          <div className="row">
+            <input
+              type="password"
+              inputMode="numeric"
+              autoComplete="new-password"
+              placeholder={group.hasPin ? 'Yeni PIN (6-12 hane)' : 'PIN (6-12 hane)'}
+              maxLength={12}
+              value={newPin}
+              onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ''))}
+            />
+            <button type="submit" className="btn-secondary" style={{ flex: '0 0 auto', width: 130 }}>
+              {group.hasPin ? "PIN'i değiştir" : 'PIN belirle'}
+            </button>
+          </div>
+        </form>
+        {pinMessage && <p className="success">{pinMessage}</p>}
       </div>
     </>
   );

@@ -31,7 +31,7 @@ test('göç: REAL TL tutarları INTEGER kuruşa taşınır, veri kaybolmaz', () 
   const db = require('./db');
   const { getGroupSummary } = require('./balances');
 
-  assert.equal(db.pragma('user_version', { simple: true }), 1);
+  assert.equal(db.pragma('user_version', { simple: true }), 2);
   for (const t of ['expenses', 'expense_shares', 'settlements']) {
     const cols = db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
     assert.ok(cols.includes('amount_cents') && !cols.includes('amount'), t);

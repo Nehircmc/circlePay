@@ -48,6 +48,12 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
+  -- Sunucu ayarları (ör. token imzalama anahtarı)
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+
   CREATE INDEX IF NOT EXISTS idx_settlements_group ON settlements(group_id);
   CREATE INDEX IF NOT EXISTS idx_members_group ON members(group_id);
   CREATE INDEX IF NOT EXISTS idx_expenses_group ON expenses(group_id);
@@ -71,6 +77,10 @@ const migrations = [
       db.exec(`UPDATE ${table} SET amount_cents = CAST(ROUND(amount * 100) AS INTEGER)`);
       db.exec(`ALTER TABLE ${table} DROP COLUMN amount`);
     }
+  },
+  // Göç 2: grup PIN'i (scrypt özeti). Eski gruplarda NULL kalır = PIN'siz (açık) grup.
+  () => {
+    if (!columns('groups').includes('pin_hash')) db.exec('ALTER TABLE groups ADD COLUMN pin_hash TEXT');
   },
 ];
 

@@ -7,10 +7,15 @@ const { nanoid } = require('nanoid');
 const db = require('./db');
 const { getGroupSummary } = require('./balances');
 const { toCents, fromCents, splitEvenly } = require('./money');
+const { PIN_RE, hashPin, verifyPin, makeToken, hasAccess, createAttemptLimiter } = require('./auth');
+
+const PIN_ERROR = "PIN 6-12 haneli bir sayı olmalı";
 
 function getFullGroup(groupId) {
-  const group = db.prepare('SELECT id, name, created_at FROM groups WHERE id = ?').get(groupId);
-  if (!group) return null;
+  const row = db.prepare('SELECT id, name, created_at, pin_hash FROM groups WHERE id = ?').get(groupId);
+  if (!row) return null;
+  const { pin_hash: pinHash, ...group } = row; // PIN özeti asla dışarı çıkmaz
+  group.hasPin = Boolean(pinHash);
 
   const members = db.prepare('SELECT id, name FROM members WHERE group_id = ? ORDER BY created_at, rowid').all(groupId);
 
@@ -153,13 +158,16 @@ function memberHasRecords(memberId) {
   `).get({ id: memberId }));
 }
 
-function createApp() {
+function createApp({ limiter = createAttemptLimiter() } = {}) {
   const app = express();
   const server = http.createServer(app);
   const originCheck = makeOriginCheck();
   const io = new Server(server, { cors: { origin: originCheck } });
 
   app.disable('x-powered-by');
+  // Ters proxy arkasında gerçek istemci IP'si için (ör. TRUST_PROXY=1)
+  const trustProxy = process.env.TRUST_PROXY;
+  if (trustProxy) app.set('trust proxy', /^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy);
   app.use(cors({ origin: originCheck }));
   app.use(express.json({ limit: '20kb' }));
   // Gövdesiz veya JSON olmayan isteklerde req.body undefined olur; handler'lar hep nesne görsün
@@ -170,6 +178,21 @@ function createApp() {
   // Biçimsiz id'ler veritabanına hiç gitmesin
   app.param(['id', 'memberId', 'expenseId', 'settlementId'], (req, res, next, value) => {
     if (!ID_RE.test(value)) return res.status(404).json({ error: 'Bulunamadı' });
+    next();
+  });
+
+  const getGroupRow = (id) => db.prepare('SELECT id, pin_hash FROM groups WHERE id = ?').get(id);
+
+  // /api/groups/:id altındaki her istek: grup var mı, PIN'liyse geçerli token var mı?
+  // (PIN girme isteği hariç.)
+  app.use('/api/groups/:id', (req, res, next) => {
+    if (!ID_RE.test(req.params.id)) return res.status(404).json({ error: 'Bulunamadı' });
+    const group = getGroupRow(req.params.id);
+    if (!group) return res.status(404).json({ error: 'Grup bulunamadı' });
+    if (req.method === 'POST' && req.path === '/unlock') return next();
+    if (!hasAccess(group, req.get('X-Group-Token'))) {
+      return res.status(401).json({ error: 'Bu grup PIN ile korunuyor', code: 'PIN_REQUIRED' });
+    }
     next();
   });
 
@@ -184,9 +207,10 @@ function createApp() {
 
   // --- Grup oluştur ---
   app.post('/api/groups', (req, res) => {
-    const { name, memberNames } = req.body;
+    const { name, memberNames, pin } = req.body;
     const groupName = cleanName(name, 'Grup adı', MAX_GROUP_NAME);
     if (groupName.error) return res.status(400).json({ error: groupName.error });
+    if (typeof pin !== 'string' || !PIN_RE.test(pin)) return res.status(400).json({ error: PIN_ERROR });
 
     const names = [];
     if (Array.isArray(memberNames)) {
@@ -203,13 +227,57 @@ function createApp() {
     if (names.length > MAX_MEMBERS) return res.status(400).json({ error: `Bir grupta en fazla ${MAX_MEMBERS} kişi olabilir` });
 
     const id = nanoid(8);
+    const pinHash = hashPin(pin);
     db.transaction(() => {
-      db.prepare('INSERT INTO groups (id, name) VALUES (?, ?)').run(id, groupName.name);
+      db.prepare('INSERT INTO groups (id, name, pin_hash) VALUES (?, ?, ?)').run(id, groupName.name, pinHash);
       const insertMember = db.prepare('INSERT INTO members (id, group_id, name) VALUES (?, ?, ?)');
       for (const n of names) insertMember.run(nanoid(8), id, n);
     })();
 
-    res.json(getFullGroup(id));
+    res.json({ ...getFullGroup(id), token: makeToken(id, pinHash) });
+  });
+
+  // --- PIN ile giriş: doğruysa erişim anahtarı döner ---
+  app.post('/api/groups/:id/unlock', (req, res) => {
+    const group = getGroupRow(req.params.id);
+    if (!group.pin_hash) return res.json({ token: null }); // PIN'siz grup: anahtar gerekmez
+
+    const clientKey = req.ip || 'bilinmiyor';
+    const wait = limiter.blockedFor(group.id, clientKey);
+    if (wait > 0) {
+      res.set('Retry-After', String(wait));
+      return res.status(429).json({ error: `Çok fazla yanlış deneme. ${Math.ceil(wait / 60)} dakika sonra tekrar dene.` });
+    }
+
+    const { pin } = req.body;
+    if (typeof pin !== 'string' || !PIN_RE.test(pin) || !verifyPin(pin, group.pin_hash)) {
+      limiter.recordFailure(group.id, clientKey);
+      return res.status(401).json({ error: 'PIN yanlış', code: 'PIN_WRONG' });
+    }
+
+    limiter.reset(group.id, clientKey);
+    res.json({ token: makeToken(group.id, group.pin_hash) });
+  });
+
+  // --- PIN belirle / değiştir (erişimi olan herkes). Diğer cihazların anahtarları geçersiz olur. ---
+  app.put('/api/groups/:id/pin', async (req, res) => {
+    const groupId = req.params.id;
+    const { pin } = req.body;
+    if (typeof pin !== 'string' || !PIN_RE.test(pin)) return res.status(400).json({ error: PIN_ERROR });
+
+    const pinHash = hashPin(pin);
+    db.prepare('UPDATE groups SET pin_hash = ? WHERE id = ?').run(pinHash, groupId);
+
+    // Eski anahtarla bağlı socket'leri odadan çıkar
+    const updated = getGroupRow(groupId);
+    for (const sock of await io.in(groupId).fetchSockets()) {
+      if (!hasAccess(updated, sock.data.tokens?.[groupId])) {
+        sock.leave(groupId);
+        sock.emit('group:locked', groupId);
+      }
+    }
+
+    res.json({ ...getFullGroup(groupId), token: makeToken(groupId, pinHash) });
   });
 
   // --- Grup bilgisi ---
@@ -359,9 +427,16 @@ function createApp() {
   });
 
   io.on('connection', (socket) => {
-    socket.on('group:join', (groupId) => {
-      if (typeof groupId !== 'string' || !ID_RE.test(groupId)) return;
+    // payload: { groupId, token } (veya PIN'siz gruplar için düz groupId). ack(true/false) ile sonuç bildirilir.
+    socket.on('group:join', (payload, ack) => {
+      const reply = typeof ack === 'function' ? ack : () => {};
+      const { groupId, token } = typeof payload === 'string' ? { groupId: payload } : payload || {};
+      if (typeof groupId !== 'string' || !ID_RE.test(groupId)) return reply(false);
+      const group = getGroupRow(groupId);
+      if (!group || !hasAccess(group, token)) return reply(false);
+      socket.data.tokens = { ...socket.data.tokens, [groupId]: token };
       socket.join(groupId);
+      reply(true);
     });
   });
 

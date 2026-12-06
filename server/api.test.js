@@ -16,17 +16,24 @@ test.before(async () => {
 
 test.after(() => new Promise((resolve) => server.close(resolve)));
 
-async function call(method, path, body) {
-  const res = await fetch(base + path, {
-    method,
-    headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
-  return { status: res.status, data: await res.json() };
+const PIN = '123456';
+const tokens = new Map(); // grupId -> erişim anahtarı (oluşturma/giriş yanıtlarından otomatik)
+
+// /groups/:id yollarında o grubun anahtarını otomatik ekler. opts.token: null = anahtarsız, string = bu anahtar.
+async function call(method, path, body, opts = {}) {
+  const groupId = path.match(/^\/groups\/([^/]+)/)?.[1];
+  const token = opts.token !== undefined ? opts.token : tokens.get(groupId);
+  const headers = {};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (token) headers['X-Group-Token'] = token;
+  const res = await fetch(base + path, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
+  const data = await res.json();
+  if (path === '/groups' && method === 'POST' && data.token) tokens.set(data.id, data.token);
+  return { status: res.status, data };
 }
 
 async function newGroup(names = ['Ali', 'Ayşe', 'Can']) {
-  const { status, data } = await call('POST', '/groups', { name: 'Test', memberNames: names });
+  const { status, data } = await call('POST', '/groups', { name: 'Test', memberNames: names, pin: PIN });
   assert.equal(status, 200);
   const ids = Object.fromEntries(data.members.map((m) => [m.name, m.id]));
   return { g: data, ids };
@@ -43,7 +50,7 @@ test('grup oluşturma ve okuma', async () => {
   assert.equal(data.members.length, 3);
   assert.deepEqual(data.settlements, []);
   assert.equal((await call('GET', '/groups/yokyokyok')).status, 404);
-  assert.equal((await call('POST', '/groups', { name: '  ' })).status, 400);
+  assert.equal((await call('POST', '/groups', { name: '  ', pin: PIN })).status, 400);
 });
 
 test('eşit bölüşüm: kuruş kaybolmaz, tutarlar TL döner', async () => {
@@ -198,8 +205,8 @@ test('üye ekleme: isim doğrulama ve tekrar kontrolü', async () => {
 });
 
 test('grup oluşturma: listede tekrar eden isim reddedilir, boşlar atlanır', async () => {
-  assert.equal((await call('POST', '/groups', { name: 'T', memberNames: ['Ali', 'ALİ'] })).status, 400);
-  const { status, data } = await call('POST', '/groups', { name: 'T', memberNames: ['Ali', '', '  ', 'Can'] });
+  assert.equal((await call('POST', '/groups', { name: 'T', memberNames: ['Ali', 'ALİ'], pin: PIN })).status, 400);
+  const { status, data } = await call('POST', '/groups', { name: 'T', memberNames: ['Ali', '', '  ', 'Can'], pin: PIN });
   assert.equal(status, 200);
   assert.deepEqual(data.members.map((m) => m.name), ['Ali', 'Can']);
 });
@@ -261,10 +268,10 @@ test('hata yönetimi: her zaman JSON döner, stack trace sızmaz', async () => {
 });
 
 test('girdi limitleri', async () => {
-  assert.equal((await call('POST', '/groups', { name: 'x'.repeat(61) })).status, 400);
-  assert.equal((await call('POST', '/groups', { name: 'x'.repeat(60) })).status, 200);
+  assert.equal((await call('POST', '/groups', { name: 'x'.repeat(61), pin: PIN })).status, 400);
+  assert.equal((await call('POST', '/groups', { name: 'x'.repeat(60), pin: PIN })).status, 200);
   const many = Array.from({ length: 51 }, (_, i) => `Kişi ${i}`);
-  assert.equal((await call('POST', '/groups', { name: 'T', memberNames: many })).status, 400);
+  assert.equal((await call('POST', '/groups', { name: 'T', memberNames: many, pin: PIN })).status, 400);
 
   const { g, ids } = await newGroup();
   assert.equal((await call('POST', `/groups/${g.id}/expenses`, { payerId: ids.Ali, amount: 5, description: 'x'.repeat(101) })).status, 400);
@@ -275,7 +282,7 @@ test('girdi limitleri', async () => {
 
 test('grup başına üye sınırı', async () => {
   const names = Array.from({ length: 50 }, (_, i) => `K${i}`);
-  const { data } = await call('POST', '/groups', { name: 'Büyük', memberNames: names });
+  const { data } = await call('POST', '/groups', { name: 'Büyük', memberNames: names, pin: PIN });
   assert.equal(data.members.length, 50);
   assert.equal((await call('POST', `/groups/${data.id}/members`, { name: 'Fazla' })).status, 400);
 });

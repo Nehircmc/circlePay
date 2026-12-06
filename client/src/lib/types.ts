@@ -45,6 +45,7 @@ export interface Group {
   id: string;
   name: string;
   created_at: string;
+  hasPin: boolean;
   members: Member[];
   expenses: Expense[];
   settlements: Settlement[];
