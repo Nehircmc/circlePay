@@ -99,6 +99,14 @@ function parseExpenseBody(validMembers, body) {
   };
 }
 
+// Harcamayı yerinde güncelle: id ve oluşturulma zamanı korunur, paylar baştan yazılır
+const updateExpenseWithShares = db.transaction(({ expenseId, payerId, amountCents, description, shares }) => {
+  db.prepare('UPDATE expenses SET payer_id = ?, amount_cents = ?, description = ? WHERE id = ?')
+    .run(payerId, amountCents, description, expenseId);
+  db.prepare('DELETE FROM expense_shares WHERE expense_id = ?').run(expenseId);
+  for (const s of shares) insertShareStmt.run(nanoid(10), expenseId, s.memberId, s.amountCents);
+});
+
 function createApp() {
   const app = express();
   const server = http.createServer(app);
@@ -170,6 +178,21 @@ function createApp() {
 
     emitGroupUpdate(group.id);
     res.json(getFullGroup(group.id));
+  });
+
+  // --- Harcama düzenle ---
+  app.put('/api/groups/:id/expenses/:expenseId', (req, res) => {
+    const { id: groupId, expenseId } = req.params;
+    const expense = db.prepare('SELECT id FROM expenses WHERE id = ? AND group_id = ?').get(expenseId, groupId);
+    if (!expense) return res.status(404).json({ error: 'Harcama bulunamadı' });
+
+    const parsed = parseExpenseBody(memberIdsOf(groupId), req.body);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+
+    updateExpenseWithShares({ expenseId, ...parsed });
+
+    emitGroupUpdate(groupId);
+    res.json(getFullGroup(groupId));
   });
 
   // --- Harcama sil ---

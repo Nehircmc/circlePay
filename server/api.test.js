@@ -142,3 +142,45 @@ test('özel bölüşüm: geçersiz paylar reddedilir, hiçbir şey kaydedilmez',
   assert.match(data.error, /90,00 TL.*100,00 TL/);
   assert.equal((await call('GET', `/groups/${g.id}`)).data.expenses.length, 0);
 });
+
+test('harcama düzenleme: tutar, ödeyen, açıklama ve bölüşüm güncellenir', async () => {
+  const { g, ids } = await newGroup();
+  const created = await call('POST', `/groups/${g.id}/expenses`, { payerId: ids.Ali, amount: 90, description: 'Yemek' });
+  const exp = created.data.expenses[0];
+
+  // eşit -> özel bölüşüm, ödeyen değişiyor
+  const upd = await call('PUT', `/groups/${g.id}/expenses/${exp.id}`, {
+    payerId: ids.Can, amount: 40, description: 'Kahvaltı',
+    shares: [{ memberId: ids.Ali, amount: 30 }, { memberId: ids.Can, amount: 10 }],
+  });
+  assert.equal(upd.status, 200);
+  assert.equal(upd.data.expenses.length, 1);
+  const e = upd.data.expenses[0];
+  assert.equal(e.id, exp.id);
+  assert.equal(e.createdAt, exp.createdAt);
+  assert.deepEqual([e.payerId, e.amount, e.description], [ids.Can, 40, 'Kahvaltı']);
+  assert.deepEqual(e.shares.map((s) => [s.memberId, s.amount]), [[ids.Ali, 30], [ids.Can, 10]]);
+  assert.deepEqual(fmt(upd.data.transactions), ['Ali->Can 30']);
+
+  // özel -> eşit bölüşüm
+  const back = await call('PUT', `/groups/${g.id}/expenses/${exp.id}`, { payerId: ids.Can, amount: 40, participantIds: [ids.Ali, ids.Ayşe] });
+  assert.deepEqual(back.data.expenses[0].shares.map((s) => s.amount), [20, 20]);
+  assert.deepEqual(fmt(back.data.transactions), ['Ali->Can 20', 'Ayşe->Can 20']);
+});
+
+test('harcama düzenleme: geçersiz istek eski kaydı bozmaz', async () => {
+  const { g, ids } = await newGroup();
+  const created = await call('POST', `/groups/${g.id}/expenses`, { payerId: ids.Ali, amount: 30 });
+  const expId = created.data.expenses[0].id;
+
+  const bad = await call('PUT', `/groups/${g.id}/expenses/${expId}`, {
+    payerId: ids.Ali, amount: 30, shares: [{ memberId: ids.Ali, amount: 10 }],
+  });
+  assert.equal(bad.status, 400);
+  const after = (await call('GET', `/groups/${g.id}`)).data;
+  assert.deepEqual(after.expenses[0].shares.map((s) => s.amount), [10, 10, 10]);
+
+  assert.equal((await call('PUT', `/groups/${g.id}/expenses/yok`, { payerId: ids.Ali, amount: 5 })).status, 404);
+  const other = await newGroup();
+  assert.equal((await call('PUT', `/groups/${other.g.id}/expenses/${expId}`, { payerId: other.ids.Ali, amount: 5 })).status, 404);
+});

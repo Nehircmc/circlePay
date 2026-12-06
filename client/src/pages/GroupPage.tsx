@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { api } from '../lib/api';
+import { api, type ExpensePayload } from '../lib/api';
 import { socket } from '../lib/socket';
 import { formatTL, isEvenSplit, parseCents } from '../lib/money';
-import type { Group, Transaction } from '../lib/types';
+import type { Expense, Group, Transaction } from '../lib/types';
 
 type SplitMode = 'equal' | 'custom';
 
@@ -65,6 +65,8 @@ export default function GroupPage() {
   const [splitMode, setSplitMode] = useState<SplitMode>('equal');
   const [customShares, setCustomShares] = useState<Record<string, string>>({});
   const [addingExpense, setAddingExpense] = useState(false);
+  const [editingExpenseId, setEditingExpenseId] = useState<string | null>(null);
+  const expenseFormRef = useRef<HTMLDivElement>(null);
 
   const [copied, setCopied] = useState(false);
   const [showDetailedDebts, setShowDetailedDebts] = useState(false);
@@ -102,6 +104,18 @@ export default function GroupPage() {
       setExpPayerId(myMemberId);
     }
   }, [group, expPayerId, myMemberId]);
+
+  // Düzenlenen harcama başka bir cihazdan silinirse düzenleme modundan çık
+  useEffect(() => {
+    if (group && editingExpenseId && !group.expenses.some((e) => e.id === editingExpenseId)) {
+      setEditingExpenseId(null);
+      setExpAmount('');
+      setExpDesc('');
+      setCustomShares({});
+      setSplitMode('equal');
+      setError('Düzenlediğin harcama silindi.');
+    }
+  }, [group, editingExpenseId]);
 
   if (loading) return <div className="center">Yükleniyor...</div>;
   if (notFound || !group || !groupId) {
@@ -147,7 +161,30 @@ export default function GroupPage() {
     }
   }
 
-  async function handleAddExpense(e: React.FormEvent) {
+  function resetExpenseForm() {
+    setEditingExpenseId(null);
+    setExpAmount('');
+    setExpDesc('');
+    setCustomShares({});
+    setSplitMode('equal');
+    setExpParticipants(group!.members.map((m) => m.id));
+    if (myMemberId) setExpPayerId(myMemberId);
+  }
+
+  function handleStartEdit(exp: Expense) {
+    setError('');
+    setEditingExpenseId(exp.id);
+    setExpAmount(String(exp.amount));
+    setExpDesc(exp.description);
+    setExpPayerId(exp.payerId);
+    const even = isEvenSplit(exp.shares.map((s) => s.amount));
+    setSplitMode(even ? 'equal' : 'custom');
+    setExpParticipants(exp.shares.map((s) => s.memberId));
+    setCustomShares(even ? {} : Object.fromEntries(exp.shares.map((s) => [s.memberId, String(s.amount)])));
+    expenseFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  async function handleSubmitExpense(e: React.FormEvent) {
     e.preventDefault();
     setError('');
 
@@ -161,7 +198,7 @@ export default function GroupPage() {
       return;
     }
 
-    const payload: Parameters<typeof api.addExpense>[1] = {
+    const payload: ExpensePayload = {
       payerId: expPayerId,
       amount: amountCents / 100,
       description: expDesc.trim() || 'Harcama',
@@ -201,11 +238,17 @@ export default function GroupPage() {
 
     setAddingExpense(true);
     try {
-      const updated = await api.addExpense(groupId!, payload);
+      const updated = editingExpenseId
+        ? await api.updateExpense(groupId!, editingExpenseId, payload)
+        : await api.addExpense(groupId!, payload);
       setGroup(updated);
-      setExpAmount('');
-      setExpDesc('');
-      setCustomShares({});
+      if (editingExpenseId) {
+        resetExpenseForm();
+      } else {
+        setExpAmount('');
+        setExpDesc('');
+        setCustomShares({});
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Bir hata oluştu');
     } finally {
@@ -216,6 +259,7 @@ export default function GroupPage() {
   async function handleDeleteExpense(expenseId: string) {
     try {
       const updated = await api.deleteExpense(groupId!, expenseId);
+      if (expenseId === editingExpenseId) resetExpenseForm();
       setGroup(updated);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Bir hata oluştu');
@@ -451,9 +495,9 @@ export default function GroupPage() {
         </div>
       )}
 
-      <div className="card">
-        <h2>Harcama ekle</h2>
-        <form onSubmit={handleAddExpense}>
+      <div className="card" ref={expenseFormRef}>
+        <h2>{editingExpenseId ? 'Harcamayı düzenle' : 'Harcama ekle'}</h2>
+        <form onSubmit={handleSubmitExpense}>
           <div className="row">
             <div className="field" style={{ flex: 2 }}>
               <label>Açıklama</label>
@@ -558,8 +602,13 @@ export default function GroupPage() {
           )}
 
           <button type="submit" className="btn" disabled={addingExpense}>
-            {addingExpense ? 'Ekleniyor...' : 'Harcamayı ekle'}
+            {addingExpense ? 'Kaydediliyor...' : editingExpenseId ? 'Değişiklikleri kaydet' : 'Harcamayı ekle'}
           </button>
+          {editingExpenseId && (
+            <button type="button" className="btn-secondary" style={{ marginTop: 8, width: '100%' }} onClick={resetExpenseForm}>
+              Vazgeç
+            </button>
+          )}
         </form>
       </div>
 
@@ -581,6 +630,9 @@ export default function GroupPage() {
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span className="amount">{formatTL(exp.amount)}</span>
+                  <button type="button" className="btn-icon" onClick={() => handleStartEdit(exp)}>
+                    Düzenle
+                  </button>
                   <button type="button" className="btn-icon" onClick={() => handleDeleteExpense(exp.id)}>
                     Sil
                   </button>

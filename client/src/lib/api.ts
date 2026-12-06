@@ -47,6 +47,13 @@ export const api = {
       body: JSON.stringify(payload),
     }).then((r) => handle<Group>(r)),
 
+  updateExpense: (groupId: string, expenseId: string, payload: ExpensePayload) =>
+    fetch(`${API_URL}/api/groups/${groupId}/expenses/${expenseId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).then((r) => handle<Group>(r)),
+
   deleteExpense: (groupId: string, expenseId: string) =>
     fetch(`${API_URL}/api/groups/${groupId}/expenses/${expenseId}`, {
       method: 'DELETE',
