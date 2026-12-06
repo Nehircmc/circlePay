@@ -404,6 +404,12 @@ button {
   color: var(--danger);
 }
 
+.btn-icon.btn-confirm {
+  color: #fff;
+  background: var(--danger);
+  border-color: var(--danger);
+}
+
 /* --- Pills (single/multi select) --- */
 
 .pill-row {

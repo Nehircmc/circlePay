@@ -184,3 +184,55 @@ test('harcama düzenleme: geçersiz istek eski kaydı bozmaz', async () => {
   const other = await newGroup();
   assert.equal((await call('PUT', `/groups/${other.g.id}/expenses/${expId}`, { payerId: other.ids.Ali, amount: 5 })).status, 404);
 });
+
+test('üye ekleme: isim doğrulama ve tekrar kontrolü', async () => {
+  const { g } = await newGroup(['Ali']);
+  assert.equal((await call('POST', `/groups/${g.id}/members`, { name: '  ali ' })).status, 409); // büyük/küçük harf duyarsız
+  assert.equal((await call('POST', `/groups/${g.id}/members`, { name: '' })).status, 400);
+  assert.equal((await call('POST', `/groups/${g.id}/members`, { name: 'x'.repeat(41) })).status, 400);
+  assert.equal((await call('POST', `/groups/${g.id}/members`, { name: 42 })).status, 400);
+  const ok = await call('POST', `/groups/${g.id}/members`, { name: '  İpek   Su ' });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.data.members.at(-1).name, 'İpek Su');
+  assert.equal((await call('POST', `/groups/${g.id}/members`, { name: 'ipek su' })).status, 409); // Türkçe İ/i
+});
+
+test('grup oluşturma: listede tekrar eden isim reddedilir, boşlar atlanır', async () => {
+  assert.equal((await call('POST', '/groups', { name: 'T', memberNames: ['Ali', 'ALİ'] })).status, 400);
+  const { status, data } = await call('POST', '/groups', { name: 'T', memberNames: ['Ali', '', '  ', 'Can'] });
+  assert.equal(status, 200);
+  assert.deepEqual(data.members.map((m) => m.name), ['Ali', 'Can']);
+});
+
+test('üye adını değiştirme', async () => {
+  const { g, ids } = await newGroup();
+  await call('POST', `/groups/${g.id}/expenses`, { payerId: ids.Ali, amount: 30 });
+  const r = await call('PATCH', `/groups/${g.id}/members/${ids.Ali}`, { name: 'Ali Veli' });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.members[0].name, 'Ali Veli');
+  assert.ok(r.data.transactions.every((t) => t.toName === 'Ali Veli')); // borç listesine yansır
+  assert.equal((await call('PATCH', `/groups/${g.id}/members/${ids.Ali}`, { name: 'ali veli' })).status, 200); // kendi adı serbest
+  assert.equal((await call('PATCH', `/groups/${g.id}/members/${ids.Ali}`, { name: 'Can' })).status, 409);
+  assert.equal((await call('PATCH', `/groups/${g.id}/members/${ids.Ali}`, { name: ' ' })).status, 400);
+  assert.equal((await call('PATCH', `/groups/${g.id}/members/yok`, { name: 'X' })).status, 404);
+});
+
+test('üye silme: kaydı olan silinemez, olmayan silinir', async () => {
+  const { g, ids } = await newGroup(['A', 'B', 'C', 'D']);
+  await call('POST', `/groups/${g.id}/expenses`, { payerId: ids.A, amount: 20, participantIds: [ids.A, ids.B] });
+  await call('POST', `/groups/${g.id}/settlements`, { fromId: ids.C, toId: ids.A, amount: 1 });
+
+  for (const who of ['A', 'B', 'C']) {
+    const r = await call('DELETE', `/groups/${g.id}/members/${ids[who]}`);
+    assert.equal(r.status, 409, who); // ödeyen, paydaş, ödeme yapan
+  }
+  const before = (await call('GET', `/groups/${g.id}`)).data;
+
+  const del = await call('DELETE', `/groups/${g.id}/members/${ids.D}`);
+  assert.equal(del.status, 200);
+  assert.deepEqual(del.data.members.map((m) => m.name), ['A', 'B', 'C']);
+  assert.deepEqual(del.data.balances.map((b) => b.balance), before.balances.slice(0, 3).map((b) => b.balance));
+
+  const other = await newGroup();
+  assert.equal((await call('DELETE', `/groups/${other.g.id}/members/${ids.A}`)).status, 404);
+});

@@ -37,6 +37,18 @@ export const api = {
       body: JSON.stringify({ name }),
     }).then((r) => handle<Group>(r)),
 
+  renameMember: (groupId: string, memberId: string, name: string) =>
+    fetch(`${API_URL}/api/groups/${groupId}/members/${memberId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    }).then((r) => handle<Group>(r)),
+
+  deleteMember: (groupId: string, memberId: string) =>
+    fetch(`${API_URL}/api/groups/${groupId}/members/${memberId}`, {
+      method: 'DELETE',
+    }).then((r) => handle<Group>(r)),
+
   addExpense: (
     groupId: string,
     payload: ExpensePayload

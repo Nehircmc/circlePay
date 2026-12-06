@@ -107,6 +107,32 @@ const updateExpenseWithShares = db.transaction(({ expenseId, payerId, amountCent
   for (const s of shares) insertShareStmt.run(nanoid(10), expenseId, s.memberId, s.amountCents);
 });
 
+const MAX_NAME = 40;
+const nameKey = (n) => n.trim().toLocaleLowerCase('tr-TR');
+
+// İsmi kırpar ve doğrular. { name } veya { error } döner.
+function cleanName(raw, label = 'İsim') {
+  if (typeof raw !== 'string' || !raw.trim()) return { error: `${label} gerekli` };
+  const name = raw.trim().replace(/\s+/g, ' ');
+  if (name.length > MAX_NAME) return { error: `${label} en fazla ${MAX_NAME} karakter olabilir` };
+  return { name };
+}
+
+function isNameTaken(groupId, name, exceptMemberId = null) {
+  const key = nameKey(name);
+  return db.prepare('SELECT id, name FROM members WHERE group_id = ?').all(groupId)
+    .some((m) => m.id !== exceptMemberId && nameKey(m.name) === key);
+}
+
+function memberHasRecords(memberId) {
+  return Boolean(db.prepare(`
+    SELECT 1 FROM expenses WHERE payer_id = @id
+    UNION ALL SELECT 1 FROM expense_shares WHERE member_id = @id
+    UNION ALL SELECT 1 FROM settlements WHERE from_id = @id OR to_id = @id
+    LIMIT 1
+  `).get({ id: memberId }));
+}
+
 function createApp() {
   const app = express();
   const server = http.createServer(app);
@@ -127,19 +153,27 @@ function createApp() {
   // --- Grup oluştur ---
   app.post('/api/groups', (req, res) => {
     const { name, memberNames } = req.body;
-    if (!name || !name.trim()) {
-      return res.status(400).json({ error: 'Grup adı gerekli' });
+    const groupName = cleanName(name, 'Grup adı');
+    if (groupName.error) return res.status(400).json({ error: groupName.error });
+
+    const names = [];
+    if (Array.isArray(memberNames)) {
+      for (const raw of memberNames) {
+        if (typeof raw !== 'string' || !raw.trim()) continue; // boş alanlar yok sayılır
+        const c = cleanName(raw);
+        if (c.error) return res.status(400).json({ error: c.error });
+        if (names.some((n) => nameKey(n) === nameKey(c.name))) {
+          return res.status(400).json({ error: `"${c.name}" listede birden fazla kez var` });
+        }
+        names.push(c.name);
+      }
     }
 
     const id = nanoid(8);
     db.transaction(() => {
-      db.prepare('INSERT INTO groups (id, name) VALUES (?, ?)').run(id, name.trim());
-      if (Array.isArray(memberNames)) {
-        const insertMember = db.prepare('INSERT INTO members (id, group_id, name) VALUES (?, ?, ?)');
-        for (const mn of memberNames) {
-          if (mn && mn.trim()) insertMember.run(nanoid(8), id, mn.trim());
-        }
-      }
+      db.prepare('INSERT INTO groups (id, name) VALUES (?, ?)').run(id, groupName.name);
+      const insertMember = db.prepare('INSERT INTO members (id, group_id, name) VALUES (?, ?, ?)');
+      for (const n of names) insertMember.run(nanoid(8), id, n);
     })();
 
     res.json(getFullGroup(id));
@@ -157,13 +191,48 @@ function createApp() {
     const group = db.prepare('SELECT id FROM groups WHERE id = ?').get(req.params.id);
     if (!group) return res.status(404).json({ error: 'Grup bulunamadı' });
 
-    const { name } = req.body;
-    if (!name || !name.trim()) return res.status(400).json({ error: 'İsim gerekli' });
+    const c = cleanName(req.body.name);
+    if (c.error) return res.status(400).json({ error: c.error });
+    if (isNameTaken(group.id, c.name)) return res.status(409).json({ error: `Grupta "${c.name}" isimli biri zaten var` });
 
-    db.prepare('INSERT INTO members (id, group_id, name) VALUES (?, ?, ?)').run(nanoid(8), group.id, name.trim());
+    db.prepare('INSERT INTO members (id, group_id, name) VALUES (?, ?, ?)').run(nanoid(8), group.id, c.name);
 
     emitGroupUpdate(group.id);
     res.json(getFullGroup(group.id));
+  });
+
+  // --- Üye adını değiştir ---
+  app.patch('/api/groups/:id/members/:memberId', (req, res) => {
+    const { id: groupId, memberId } = req.params;
+    const member = db.prepare('SELECT id FROM members WHERE id = ? AND group_id = ?').get(memberId, groupId);
+    if (!member) return res.status(404).json({ error: 'Kişi bulunamadı' });
+
+    const c = cleanName(req.body.name);
+    if (c.error) return res.status(400).json({ error: c.error });
+    if (isNameTaken(groupId, c.name, memberId)) return res.status(409).json({ error: `Grupta "${c.name}" isimli biri zaten var` });
+
+    db.prepare('UPDATE members SET name = ? WHERE id = ?').run(c.name, memberId);
+
+    emitGroupUpdate(groupId);
+    res.json(getFullGroup(groupId));
+  });
+
+  // --- Üyeyi sil (sadece hiç kaydı yoksa; aksi halde bakiyeler bozulurdu) ---
+  app.delete('/api/groups/:id/members/:memberId', (req, res) => {
+    const { id: groupId, memberId } = req.params;
+    const member = db.prepare('SELECT id, name FROM members WHERE id = ? AND group_id = ?').get(memberId, groupId);
+    if (!member) return res.status(404).json({ error: 'Kişi bulunamadı' });
+
+    if (memberHasRecords(memberId)) {
+      return res.status(409).json({
+        error: `${member.name} bir harcamada veya ödemede geçiyor. Silmek için önce o kayıtları silin ya da düzenleyin.`,
+      });
+    }
+
+    db.prepare('DELETE FROM members WHERE id = ?').run(memberId);
+
+    emitGroupUpdate(groupId);
+    res.json(getFullGroup(groupId));
   });
 
   // --- Harcama ekle ---

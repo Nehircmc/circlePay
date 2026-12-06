@@ -71,6 +71,10 @@ export default function GroupPage() {
   const [copied, setCopied] = useState(false);
   const [showDetailedDebts, setShowDetailedDebts] = useState(false);
   const [settlingKey, setSettlingKey] = useState<string | null>(null);
+  // İki aşamalı silme onayı: ilk tıklamada "Emin misin?" olur (ör. 'expense:abc', 'member:xyz')
+  const [confirmKey, setConfirmKey] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
 
   useEffect(() => {
     if (!groupId) return;
@@ -193,7 +197,7 @@ export default function GroupPage() {
       setError('Geçerli bir tutar girin (en fazla 2 ondalık)');
       return;
     }
-    if (!expPayerId) {
+    if (!expPayerId || !group!.members.some((m) => m.id === expPayerId)) {
       setError('Ödeyen kişiyi seçin');
       return;
     }
@@ -256,7 +260,47 @@ export default function GroupPage() {
     }
   }
 
+  function needsConfirm(key: string) {
+    if (confirmKey === key) {
+      setConfirmKey(null);
+      return false;
+    }
+    setConfirmKey(key);
+    return true;
+  }
+
+  async function handleRenameMember(e: React.FormEvent) {
+    e.preventDefault();
+    if (!renamingId) return;
+    setError('');
+    try {
+      const updated = await api.renameMember(groupId!, renamingId, renameValue);
+      setGroup(updated);
+      setRenamingId(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Bir hata oluştu');
+    }
+  }
+
+  async function handleDeleteMember(memberId: string) {
+    if (needsConfirm(`member:${memberId}`)) return;
+    setError('');
+    try {
+      const updated = await api.deleteMember(groupId!, memberId);
+      setGroup(updated);
+      setExpParticipants((prev) => prev.filter((id) => id !== memberId));
+      if (expPayerId === memberId) setExpPayerId('');
+      if (memberId === myMemberId) {
+        localStorage.removeItem(myMemberKey(groupId!));
+        setMyMemberId(null);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Bir hata oluştu');
+    }
+  }
+
   async function handleDeleteExpense(expenseId: string) {
+    if (needsConfirm(`expense:${expenseId}`)) return;
     try {
       const updated = await api.deleteExpense(groupId!, expenseId);
       if (expenseId === editingExpenseId) resetExpenseForm();
@@ -333,6 +377,7 @@ export default function GroupPage() {
               <input
                 type="text"
                 placeholder="İsmin"
+                maxLength={40}
                 value={newMemberName}
                 onChange={(e) => setNewMemberName(e.target.value)}
               />
@@ -633,8 +678,13 @@ export default function GroupPage() {
                   <button type="button" className="btn-icon" onClick={() => handleStartEdit(exp)}>
                     Düzenle
                   </button>
-                  <button type="button" className="btn-icon" onClick={() => handleDeleteExpense(exp.id)}>
-                    Sil
+                  <button
+                    type="button"
+                    className={`btn-icon ${confirmKey === `expense:${exp.id}` ? 'btn-confirm' : ''}`}
+                    onClick={() => handleDeleteExpense(exp.id)}
+                    onBlur={() => setConfirmKey((k) => (k === `expense:${exp.id}` ? null : k))}
+                  >
+                    {confirmKey === `expense:${exp.id}` ? 'Emin misin?' : 'Sil'}
                   </button>
                 </div>
               </div>
@@ -650,13 +700,51 @@ export default function GroupPage() {
           const pct = maxPaid > 0 ? (paid / maxPaid) * 100 : 0;
           return (
             <div className="member-row" style={{ display: 'block' }} key={m.id}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span>
-                  {m.name}
-                  {m.id === myMemberId && <span className="you-badge">SEN</span>}
-                </span>
-                <span className="expense-meta">{formatTL(paid)} ödedi</span>
-              </div>
+              {renamingId === m.id ? (
+                <form onSubmit={handleRenameMember} className="row" style={{ alignItems: 'center' }}>
+                  <input
+                    type="text"
+                    value={renameValue}
+                    maxLength={40}
+                    autoFocus
+                    onChange={(e) => setRenameValue(e.target.value)}
+                  />
+                  <button type="submit" className="btn-icon">
+                    Kaydet
+                  </button>
+                  <button type="button" className="btn-icon" onClick={() => setRenamingId(null)}>
+                    Vazgeç
+                  </button>
+                </form>
+              ) : (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span>
+                    {m.name}
+                    {m.id === myMemberId && <span className="you-badge">SEN</span>}
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span className="expense-meta">{formatTL(paid)} ödedi</span>
+                    <button
+                      type="button"
+                      className="btn-icon"
+                      onClick={() => {
+                        setRenamingId(m.id);
+                        setRenameValue(m.name);
+                      }}
+                    >
+                      Düzenle
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn-icon ${confirmKey === `member:${m.id}` ? 'btn-confirm' : ''}`}
+                      onClick={() => handleDeleteMember(m.id)}
+                      onBlur={() => setConfirmKey((k) => (k === `member:${m.id}` ? null : k))}
+                    >
+                      {confirmKey === `member:${m.id}` ? 'Emin misin?' : 'Sil'}
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="track">
                 <div className="track-fill" style={{ width: `${pct}%` }} />
               </div>
@@ -668,6 +756,7 @@ export default function GroupPage() {
             <input
               type="text"
               placeholder="Yeni kişi ekle"
+              maxLength={40}
               value={newMemberName}
               onChange={(e) => setNewMemberName(e.target.value)}
             />
