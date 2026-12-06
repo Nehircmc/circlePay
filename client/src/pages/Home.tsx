@@ -61,20 +61,20 @@ export default function Home() {
   return (
     <>
       <div className="hero">
-        <div className="hero-icon">💸</div>
+        <div className="hero-icon">🍕</div>
         <h1>Hesap Paylaşım</h1>
         <p className="subtitle" style={{ marginBottom: 0 }}>
-          Arkadaş grubunda kim ne kadar harcadı, kim kime ne kadar borçlu — otomatik hesapla.
+          Pizza, taksi, tatil… Kim ne ödedi, kim kime borçlu, hepsini biz hesaplarız. Siz keyfinize bakın! 🎉
         </p>
       </div>
 
       {error && <div className="error">{error}</div>}
 
       <div className="card">
-        <h2>Yeni grup oluştur</h2>
+        <h2>Yeni bir grup kuralım 🎈</h2>
         <form onSubmit={handleCreate}>
           <div className="field">
-            <label>Grup adı</label>
+            <label>Grubunuzun adı ne?</label>
             <input
               type="text"
               placeholder="Örn: Kapadokya Gezisi"
@@ -99,7 +99,7 @@ export default function Home() {
           </div>
 
           <div className="field">
-            <label>Katılımcılar (isteğe bağlı, sonra da eklenebilir)</label>
+            <label>Kimler var? (sonra da ekleyebilirsin)</label>
             {memberNames.map((name, i) => (
               <div className="row" key={i} style={{ marginBottom: 8 }}>
                 <input
@@ -122,13 +122,13 @@ export default function Home() {
           </div>
 
           <button type="submit" className="btn" disabled={loading}>
-            {loading ? 'Oluşturuluyor...' : 'Grubu oluştur'}
+            {loading ? 'Hazırlanıyor…' : 'Hadi başlayalım! 🚀'}
           </button>
         </form>
       </div>
 
       <div className="card">
-        <h2>Mevcut bir gruba katıl</h2>
+        <h2>Arkadaşların seni mi bekliyor? 👋</h2>
         <form onSubmit={handleJoin}>
           <div className="field">
             <label>Grup kodu veya linki</label>
@@ -140,7 +140,7 @@ export default function Home() {
             />
           </div>
           <button type="submit" className="btn-secondary" style={{ width: '100%' }}>
-            Gruba git
+            Gruba katıl
           </button>
         </form>
       </div>

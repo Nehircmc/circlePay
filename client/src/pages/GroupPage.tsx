@@ -11,7 +11,8 @@ function myMemberKey(groupId: string) {
   return `hp:myMember:${groupId}`;
 }
 
-const RING_PALETTE = ['#8fa4d6', '#9fc9a8', '#e0b989', '#d391a8', '#8fcad0', '#c3a6e0', '#e0a6a6'];
+// Kil paleti: nane, pembe, mavi, kehribar, lila…
+const RING_PALETTE = ['#6fd3a8', '#ff8fbd', '#7fa8ff', '#ffbf47', '#ab8cff', '#6fcbe0', '#ff9f7a'];
 
 function computePaidMap(group: Group) {
   const map = new Map<string, number>();
@@ -42,7 +43,7 @@ function buildRing(group: Group, paidMap: Map<string, number>) {
     return `${s.color} ${start}% ${acc}%`;
   });
 
-  const gradient = stops.length > 0 ? `conic-gradient(${stops.join(', ')})` : 'var(--shadow-dark)';
+  const gradient = stops.length > 0 ? `conic-gradient(${stops.join(', ')})` : 'var(--clay-soft)';
   return { gradient, segments, total };
 }
 
@@ -176,8 +177,8 @@ export default function GroupPage() {
             ← Ana sayfa
           </Link>
         </div>
-        <h1>🔒 PIN gerekli</h1>
-        <p className="subtitle">Bu grup PIN ile korunuyor. PIN'i grubu kuran kişiden öğrenebilirsin.</p>
+        <h1>🔒 Bu grup gizli!</h1>
+        <p className="subtitle">Girmek için grubun PIN'i lazım. Grubu kuran arkadaşına sorabilirsin. 🤫</p>
         {error && <div className="error">{error}</div>}
         <div className="card">
           <form onSubmit={handleUnlock}>
@@ -464,13 +465,13 @@ export default function GroupPage() {
           </Link>
         </div>
         <h1>{group.name}</h1>
-        <p className="subtitle">Devam etmek için gruptaki kendi ismini seç, ya da yoksa kendini ekle.</p>
+        <p className="subtitle">Hoş geldin! 👋 Listeden kendini seç, yoksa hemen ekle.</p>
 
         {error && <div className="error">{error}</div>}
 
         {group.members.length > 0 && (
           <div className="card">
-            <h2>Sen kimsin?</h2>
+            <h2>Sen hangisisin? 😊</h2>
             <div className="pill-row">
               {group.members.map((m) => (
                 <button key={m.id} type="button" className="pill" onClick={() => handlePickMember(m.id)}>
@@ -482,7 +483,7 @@ export default function GroupPage() {
         )}
 
         <div className="card">
-          <h2>Listede yoksan, kendini ekle</h2>
+          <h2>Listede yok musun? Kendini ekle</h2>
           <form onSubmit={handleAddMember}>
             <div className="row">
               <input
@@ -575,7 +576,7 @@ export default function GroupPage() {
           <span className="cell-label">Bakiyen</span>
           <strong
             className="cell-number-sm"
-            style={{ color: myBalance >= 0 ? 'var(--positive)' : 'var(--danger)' }}
+            style={{ color: myBalance >= 0 ? '#1d7a50' : '#9c1f52' }}
           >
             {myBalance > 0 ? '+' : ''}
             {formatTL(myBalance)}
@@ -773,7 +774,7 @@ export default function GroupPage() {
       <div className="card">
         <h2>Harcamalar</h2>
         {group.expenses.length === 0 ? (
-          <p className="empty">Henüz harcama eklenmedi.</p>
+          <p className="empty">Henüz harcama yok. İlk pizzayı kim ısmarlıyor? 🍕</p>
         ) : (
           group.expenses.map((exp) => {
             const payer = group.members.find((m) => m.id === exp.payerId);
@@ -830,12 +831,12 @@ export default function GroupPage() {
                   </button>
                 </form>
               ) : (
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <span>
+                <div className="member-head">
+                  <span className="member-name">
                     {m.name}
                     {m.id === myMemberId && <span className="you-badge">SEN</span>}
                   </span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <div className="member-actions">
                     <span className="expense-meta">{formatTL(paid)} ödedi</span>
                     <button
                       type="button"
@@ -904,7 +905,7 @@ export default function GroupPage() {
               value={newPin}
               onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ''))}
             />
-            <button type="submit" className="btn-secondary" style={{ flex: '0 0 auto', width: 130 }}>
+            <button type="submit" className="btn-secondary" style={{ whiteSpace: 'nowrap' }}>
               {group.hasPin ? "PIN'i değiştir" : 'PIN belirle'}
             </button>
           </div>
